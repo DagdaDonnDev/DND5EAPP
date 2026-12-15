@@ -9,25 +9,45 @@ import QtQuick.Layouts
 // separate StackView destinations with no shared chrome area, so each
 // one embeds this instead of losing the "whose sheet am I looking at"
 // context when jumping between them via the drawer.
-ColumnLayout {
+//
+// The portrait at its left (MPortrait: their picture, else their class's
+// emblem) opens the picture's menu when tapped (PortraitDialogs.qml).
+RowLayout {
     readonly property QtObject sheetBridge: Window.window.sheetBridge
     Layout.fillWidth: true
-    spacing: 2
+    spacing: 12
 
-    Label {
-        text: sheetBridge.name || "Unnamed Character"
-        color: Theme.gold2
-        font.pixelSize: Theme.fsHead
-        font.bold: true
-        Layout.fillWidth: true
-        wrapMode: Text.WordWrap
+    MPortrait {
+        objectName: "sheetPortrait"
+        size: 48
+        info: sheetBridge.portrait
+        Layout.alignment: Qt.AlignVCenter
+        MouseArea {
+            anchors.fill: parent
+            anchors.margins: -4
+            onClicked: Window.window.openPortraitMenu()
+        }
     }
-    Label {
-        text: [sheetBridge.raceText, sheetBridge.classesText, sheetBridge.background]
-              .filter(s => s.length > 0).join("  ·  ")
-        color: Theme.text2
-        font.pixelSize: Theme.fsSmall
+
+    ColumnLayout {
         Layout.fillWidth: true
-        wrapMode: Text.WordWrap
+        spacing: 2
+
+        Label {
+            text: sheetBridge.name || "Unnamed Character"
+            color: Theme.gold2
+            font.pixelSize: Theme.fsHead
+            font.bold: true
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+        }
+        Label {
+            text: [sheetBridge.raceText, sheetBridge.classesText, sheetBridge.background]
+                  .filter(s => s.length > 0).join("  ·  ")
+            color: Theme.text2
+            font.pixelSize: Theme.fsSmall
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+        }
     }
 }

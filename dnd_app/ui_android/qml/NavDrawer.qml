@@ -27,6 +27,8 @@ Drawer {
 
     property var items: []
     property var utilityItems: []
+    // the Search box: on a character's sheet only (the index needs one)
+    property bool showSearch: false
     signal itemSelected(var screen)
     // Emitted when a sub-section row (under an expanded nav item) is
     // tapped -- navigates the same as itemSelected, but also tells the
@@ -116,6 +118,40 @@ Drawer {
                     MIcon { anchors.centerIn: parent; name: "refresh"; size: 21 }
                 }
                 onClicked: Window.window.sheetBridge.refresh()
+            }
+        }
+
+        // ── Search everywhere (SearchScreen.qml) ─────────────────────
+        // Looks like a search box; a tap opens the Search page.
+        Rectangle {
+            objectName: "drawerSearchButton"
+            visible: root.showSearch
+            Layout.fillWidth: true
+            Layout.leftMargin: 12
+            Layout.rightMargin: 12
+            Layout.bottomMargin: 12
+            Layout.preferredHeight: 44
+            radius: 8
+            color: searchTap.pressed ? Theme.surf3 : Theme.surf2
+            border.color: Theme.border
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 10
+                MIcon { name: "search"; size: 18; color: Theme.text2 }
+                Label {
+                    text: "Search everything…"
+                    color: Theme.text2
+                    font.pixelSize: Theme.fsBody
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+            }
+            MouseArea {
+                id: searchTap
+                anchors.fill: parent
+                onClicked: Window.window.openSearch()
             }
         }
 

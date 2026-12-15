@@ -423,6 +423,167 @@ Flickable {
     }
 
     // A big tap target for one export format: icon, name, one-line hint.
+    // Spell cards: which spells, what size, your numbers, then the PDF
+    // goes into this character's folder (bridge exportSpellCards)
+    Dialog {
+        id: spellCardsDialog
+        objectName: "spellCardsDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(parent ? parent.width - 32 : 360, 420)
+        height: Math.min(implicitHeight, parent ? parent.height - 64 : 640)
+        padding: 16
+        background: Rectangle { color: Theme.surf; radius: 12; border.color: Theme.border }
+        Overlay.modal: Rectangle { color: Theme.scrim }
+
+        property var choices: []
+        property string which: ""
+        property string size: "playing"
+        function begin() {
+            choices = slBridge.spellCardChoices()
+            var first = choices.find(c => c.count > 0)
+            if (!first) {
+                Window.window.showToast("This character doesn't know any spells yet")
+                return
+            }
+            which = first.key
+            open()
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 6
+            Label {
+                text: "Spell cards"
+                color: Theme.gold2
+                font.pixelSize: Theme.fsHead
+                font.bold: true
+            }
+            Label {
+                text: "Cards to print and cut out, one for each spell."
+                color: Theme.text2
+                font.pixelSize: Theme.fsSmall
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Heading { text: "WHICH SPELLS" }
+            Repeater {
+                model: spellCardsDialog.choices
+                // a drawn radio row (Material's own indicator lands on the
+                // label's first letters -- see MCheckBox)
+                Item {
+                    objectName: "spellCards_" + modelData.key
+                    Layout.fillWidth: true
+                    implicitHeight: Math.max(40, choiceText.implicitHeight + 12)
+                    enabled: modelData.count > 0
+                    readonly property bool on: spellCardsDialog.which === modelData.key
+                    Rectangle {
+                        id: dot
+                        width: 20; height: 20; radius: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: "transparent"
+                        border.width: 2
+                        border.color: parent.on ? Theme.gold : (parent.enabled ? Theme.border2 : Theme.border)
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 10; height: 10; radius: 5
+                            color: Theme.gold
+                            visible: parent.parent.on
+                        }
+                    }
+                    Label {
+                        id: choiceText
+                        anchors { left: dot.right; leftMargin: 10; right: parent.right
+                                  verticalCenter: parent.verticalCenter }
+                        text: modelData.label + "  (" + modelData.count + ")"
+                        color: parent.enabled ? Theme.text : Theme.text3
+                        font.pixelSize: Theme.fsSmall
+                        wrapMode: Text.WordWrap
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: spellCardsDialog.which = modelData.key
+                    }
+                }
+            }
+            Heading { text: "CARD SIZE" }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Repeater {
+                    model: [{ key: "playing", label: "Playing card\n9 a page" },
+                            { key: "index", label: "Index card\n4 a page" }]
+                    Button {
+                        objectName: "spellCards_" + modelData.key
+                        Layout.fillWidth: true
+                        implicitHeight: 52
+                        topInset: 0
+                        bottomInset: 0
+                        readonly property bool on: spellCardsDialog.size === modelData.key
+                        onClicked: spellCardsDialog.size = modelData.key
+                        contentItem: Text {
+                            text: modelData.label
+                            color: parent.on ? Theme.bg : Theme.text2
+                            font.pixelSize: Theme.fsSmall
+                            font.bold: parent.on
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            radius: 8
+                            color: parent.on ? Theme.indigo2 : Theme.surf2
+                            border.color: parent.on ? Theme.indigo2 : Theme.border
+                        }
+                    }
+                }
+            }
+            Heading { text: "PRINT" }
+            MCheckBox {
+                id: cardNumbers
+                objectName: "spellCardsNumbers"
+                Layout.fillWidth: true
+                checked: true
+                text: "Your numbers on each card (save DC, attack, damage)"
+            }
+            MCheckBox {
+                id: cardInk
+                objectName: "spellCardsInk"
+                Layout.fillWidth: true
+                text: "Save ink (white cards, black lines and text)"
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                spacing: 8
+                MButton {
+                    primary: false
+                    Layout.fillWidth: true
+                    text: "Cancel"
+                    onClicked: spellCardsDialog.close()
+                }
+                MButton {
+                    objectName: "spellCardsSave"
+                    Layout.fillWidth: true
+                    text: "Save PDF"
+                    onClicked: {
+                        if (slBridge.exportSpellCards(spellCardsDialog.which, spellCardsDialog.size,
+                                                      cardNumbers.checked, cardInk.checked))
+                            spellCardsDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    // a small gold section heading, as desktop's pop-ups have
+    component Heading: Label {
+        color: Theme.gold2
+        font.pixelSize: Theme.fsSmall
+        font.bold: true
+        font.letterSpacing: 1
+        Layout.topMargin: 4
+    }
+
     component ExportTile: Rectangle {
         id: tile
         property string iconName: ""
@@ -557,6 +718,13 @@ Flickable {
                     title: "PDF sheet"
                     hint: "official sheet"
                     onTapped: slBridge.exportPdf()
+                }
+                ExportTile {
+                    objectName: "exportSpellCardsButton"
+                    iconName: "spells"
+                    title: "Spell cards"
+                    hint: "PDF to print"
+                    onTapped: spellCardsDialog.begin()
                 }
             }
             Label {

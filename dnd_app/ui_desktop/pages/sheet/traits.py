@@ -208,6 +208,13 @@ class TraitsNotesMixin:
         entry.setObjectName("notesNewEntry")
         entry.clicked.connect(self._notes_new_entry)
         ph.addWidget(entry)
+        summ = _btn("Session summary", GOLD, variant="chip", height=28, font_size=FS_SMALL,
+                    padding="2px 12px", min_height0=True,
+                    tooltip="What happened this session -- damage, spells, items, gains, rests -- "
+                            "added under today's heading")
+        summ.setObjectName("notesSessionSummary")
+        summ.clicked.connect(self._notes_session_summary)
+        ph.addWidget(summ)
         self._notes_page_edit.textChanged.connect(self._on_notes_page_typed)
         self._notes_stack.addWidget(pf)
 
@@ -487,6 +494,73 @@ class TraitsNotesMixin:
         cur = self._notes_page_edit.textCursor(); cur.movePosition(QTextCursor.Start)
         cur.movePosition(QTextCursor.Down); cur.movePosition(QTextCursor.Down)
         self._notes_page_edit.setTextCursor(cur); self._notes_page_edit.setFocus()
+        self._mark_dirty()
+
+    def _notes_session_summary(self):
+        """The Session summary pop-up: what happened since a point you pick,
+        each part ticked or not, added under today's heading on this page
+        (core/session_log.py)."""
+        from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel, QVBoxLayout, QWidget
+        from dnd_app.core import session_log as SL
+        from dnd_app.ui_desktop.popups import Popup
+        kind, idx = self._notes_sel
+        if kind != "page":
+            return
+        pop = Popup(self, "Session summary",
+                    "What happened, to add under today's heading. Untick what you don't want.")
+        row = QHBoxLayout(); row.setSpacing(8)
+        row.addWidget(_lbl("Since", TEXT2, FS_BODY, wrap=False))
+        since = QComboBox(); since.setObjectName("sessionSince")
+        opts = SL.since_options(self.char)
+        for key, label in opts:
+            since.addItem(label, key)
+        row.addWidget(since, 1)
+        pop.extra.addLayout(row)
+        holder = QWidget(); box = QVBoxLayout(holder)
+        box.setContentsMargins(0, 4, 0, 0); box.setSpacing(6)
+        pop.extra.addWidget(holder)
+        ticks = {}
+        add_btn = {}
+
+        def fill():
+            while box.count():
+                w = box.takeAt(0).widget()
+                if w:
+                    w.deleteLater()
+            ticks.clear()
+            secs = SL.summary(self.char, since.currentData())
+            if not secs:
+                box.addWidget(_lbl("Nothing to sum up since then.", TEXT3, FS_BODY))
+            for sec in secs:
+                cb = QCheckBox(sec["title"]); cb.setObjectName(f"sessionPart_{sec['key']}")
+                cb.setChecked(sec["on"])
+                cb.setStyleSheet(f"font-weight:700;font-size:{FS_BODY}px;")
+                box.addWidget(cb)
+                said = QLabel(sec["text"]); said.setWordWrap(True)
+                said.setStyleSheet(f"color:{TEXT2};font-size:{FS_SMALL}px;margin-left:28px;background:transparent;")
+                box.addWidget(said)
+                ticks[sec["key"]] = cb
+            pop._secs = secs
+            if add_btn:
+                add_btn["b"].setEnabled(bool(secs))
+            pop.adjustSize()
+
+        since.currentIndexChanged.connect(lambda _i: fill())
+        fill()
+        done = {}
+
+        def add():
+            done["text"] = SL.summary_text(pop._secs, [k for k, cb in ticks.items() if cb.isChecked()])
+            pop.accept()
+        pop.add_button("Cancel", "back", pop.reject)
+        page = (self.char.get("notes_pages") or [{}])[idx].get("title", "") or "this page"
+        add_btn["b"] = pop.add_button(f"Add to {page}", "ok", add)
+        add_btn["b"].setEnabled(bool(pop._secs))
+        pop.run()
+        if not done.get("text"):
+            return
+        SL.add_to_notes(self.char, idx, done["text"])
+        self._open_notes("page", idx)
         self._mark_dirty()
 
     # ── the Character page: your background's suggestions ───────────────

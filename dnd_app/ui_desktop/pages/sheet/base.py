@@ -407,6 +407,8 @@ class BaseSheetMixin:
         import random
         char = self.char
         clear_hp_undo(char)             # (after a rest, the last Damage or Heal stands)
+        from dnd_app.core import session_log
+        session_log.note(char, "rest", type="short")
 
         hd_model = char.get("hit_dice", {})
         total_remaining = sum(d.get("remaining", 0) for d in hd_model.values())
@@ -485,6 +487,9 @@ class BaseSheetMixin:
         if why:
             Tell.information(self, "Long Rest", f"Can't take a long rest — {why}.")
             return
+        from dnd_app.core import session_log
+        session_log.note(char, "rest", type="long")
+        session_log.mark(char, "long_rest")      # "since the last long rest"
 
         # Restore HP
         char["current_hp"] = char.get("max_hp", 0)
@@ -818,7 +823,8 @@ class BaseSheetMixin:
         """Export the character for a DM to review or as a personal
         quick-reference cheat sheet — separate from the JSON save format,
         which round-trips back into the app but isn't meant for a human
-        to read directly. Two formats: a plain-text summary (stats,
+        to read directly. Three formats: spell cards to print (see
+        spell_cards_dialog.py), a plain-text summary (stats,
         skills, proficiencies, senses, weapons, resources, spells, magic
         items, full action/bonus-action/reaction/passive list), or the
         official WotC fillable PDF sheet filled in with this character's
@@ -826,6 +832,7 @@ class BaseSheetMixin:
         options = [
             "Official character sheet (PDF)",
             "Plain text summary (.txt)",
+            "Spell cards (PDF)",
         ]
         choice, ok = Ask.getItem(
             self, "Export Character", "Format:", options, 0, False)
@@ -833,6 +840,9 @@ class BaseSheetMixin:
             return
         if choice.startswith("Official"):
             self._export_pdf_dialog()
+        elif choice.startswith("Spell cards"):
+            from dnd_app.ui_desktop.spell_cards_dialog import export_spell_cards
+            export_spell_cards(self)
         else:
             self._export_text_dialog()
 
@@ -945,6 +955,14 @@ class BaseSheetMixin:
         # (no alignment flag: with one, the layout shrinks a button to its
         # text's height; without, it's its fixed 50px, centred all the same)
         hl.addWidget(back_btn)
+
+        # the character's picture (or their class's emblem): click it to
+        # choose one, move it or go back to the emblem
+        from dnd_app.ui_desktop.portrait import PortraitView
+        self._portrait = PortraitView(self.char, 50, editable=True)
+        self._portrait.setObjectName("sheetPortrait")
+        self._portrait.changed.connect(self._mark_dirty)
+        hl.addWidget(self._portrait)
 
         # Character name -- it goes on the window's menu bar, at the right
         # (main_window.py puts it there), still editable: a rename
@@ -1128,6 +1146,8 @@ class BaseSheetMixin:
           2. compact cards: just "Wizard 5"
           3. as many compact cards as fit, then a "+N more" card listing
              the rest on hover (a 13-class character is legal, if unwise)"""
+        if hasattr(self, "_portrait"):    # a new first class: its emblem
+            self._portrait.refresh()
         lay = self._class_cards_lay
         classes = self.char.get("classes", [])
         from dnd_app.data.class_colors import class_color, needs_outline

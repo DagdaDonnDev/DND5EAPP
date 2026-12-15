@@ -90,6 +90,9 @@ def heal(char: dict, amount: int) -> str:
     # 2. Add the hit points, never past the maximum.
     cur = max(0, char.get("current_hp", 0))
     char["current_hp"] = max(cur, min(char.get("max_hp", 0), cur + amount))
+    if char["current_hp"] > cur:
+        from .session_log import note
+        note(char, "heal", amount=char["current_hp"] - cur)
     # 3. Back up from 0 HP: conscious again, the death saves start over.
     if cur <= 0 < char["current_hp"]:
         char["death_saves"] = {"successes": 0, "failures": 0}
@@ -157,6 +160,17 @@ def _rage_keeps_you_up(char: dict, notes: list, rng) -> int:
 
 
 def take_damage(char: dict, amount: int, rng=None) -> dict:
+    """See _take_damage; this also keeps it for the session summary."""
+    was_up = char.get("current_hp", 0) > 0
+    out = _take_damage(char, amount, rng)
+    if out.get("absorbed") or out.get("taken"):
+        from .session_log import note
+        note(char, "damage", amount=int(out.get("absorbed", 0)) + int(out.get("taken", 0)),
+             down=was_up and char.get("current_hp", 0) <= 0)
+    return out
+
+
+def _take_damage(char: dict, amount: int, rng=None) -> dict:
     """Deal `amount` damage to the character's own hit points (a Wild Shape
     beast form's pool is the apps' business) and report what happened:
       {"absorbed": soaked by temp HP, "taken": what reached real HP,

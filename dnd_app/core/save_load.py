@@ -228,7 +228,10 @@ def character_json(char: dict) -> str:
 def load_character(filepath: str) -> dict:
     with open(filepath, "r", encoding="utf-8") as f:
         data = json.load(f)
-    return migrate_character(data)
+    char = migrate_character(data)
+    from dnd_app.core.session_log import mark_opened
+    mark_opened(char)            # the session summary's "since you opened it"
+    return char
 
 
 # ── Unsaved-changes backups ───────────────────────────────────────────────
@@ -339,6 +342,8 @@ def list_saved_characters(directory: str = None) -> list[dict]:
                     "race": data.get("species") or data.get("race", "") or "",
                     "summary": character_summary(data),
                     "played": played_when(data.get("modified", "")),
+                    # their picture, if they have one (core/portrait.py)
+                    "portrait": data["portrait"] if isinstance(data.get("portrait"), dict) else None,
                 })
             except Exception:
                 import logging

@@ -355,6 +355,85 @@ ApplicationWindow {
         window.pendingScrollSection = sectionName
         stackView.replace(screenComp(screen))
     }
+
+    // ── Search (the menu's Search page, SearchScreen.qml) ─────────────
+    function openSearch() {
+        drawer.close()
+        searchDialog.open()
+    }
+    // A search box on the page being opened, and what to type in it --
+    // filled once the page has settled (see the Connections below)
+    property var pendingFind: null
+    function findChildNamed(item, name) {
+        if (!item) return null
+        if (item.objectName === name) return item
+        var kids = item.children || []
+        for (var i = 0; i < kids.length; ++i) {
+            var hit = findChildNamed(kids[i], name)
+            if (hit) return hit
+        }
+        return null
+    }
+    function sheetScreenFor(label) {
+        var items = window.sheetNavItems
+        for (var i = 0; i < items.length; ++i)
+            if (items[i].label === label) return items[i].screen
+        return null
+    }
+    // Whether a result has somewhere to go: a feat you don't have isn't
+    // on your sheet, nor a spell the browser won't list (another class's,
+    // too high a level)
+    function searchCanGo(entry) {
+        if (entry.to === "feat") return false      // not on your sheet
+        if (entry.to !== "spell:browser") return true
+        return sheetBridge.searchAddableSpells(entry.name, -1, "All Classes")
+                   .some(function(r) { return r.name === entry.name })
+    }
+    // Where a result lives (core/search.py's `to`), as desktop's go_to():
+    // its page, scrolled to its part, its name typed in that part's box.
+    // A condition or a feat you don't have shows its details instead
+    // (`fromDetails`: its details page's own button, which goes anyway).
+    function searchGo(entry, fromDetails) {
+        var to = entry.to || ""
+        var si = searchDialog.loadedItem
+        if (!searchCanGo(entry) || (!fromDetails && (to === "condition" || to === "feat"))) {
+            if (si) si.showDetails(entry)
+            return
+        }
+        searchDialog.close()
+        function open(label, section, field) {
+            window.pendingFind = field ? { field: field, text: entry.name } : null
+            openSheetSection(sheetScreenFor(label), section || "")
+        }
+        if (to.indexOf("tab:") === 0) open(to.slice(4))
+        else if (to === "do:rest") startRest("short")
+        else if (to === "do:dice") diceRollerDialog.open()
+        else if (to === "do:settings") settingsDialog.open()
+        else if (to === "do:export") { saveLoadDialog.open(); window.saveLoadBridge.refresh() }
+        else if (to === "do:levelup") open("Choices")
+        else if (to.indexOf("action:") === 0) {
+            var tab = to.slice(7)
+            open("Actions", tab === "Other" ? "Passive / Other" : tab)
+        }
+        else if (to === "spell:mine") open("Spells", "Known Spells")
+        else if (to === "spell:browser") open("Spells", "Add a Spell", "spellSearchField")
+        else if (to === "item:mine") open("Inventory", "Inventory")
+        else if (to === "item:equipment") open("Inventory", "Add Equipment", "eqSearchField")
+        else if (to === "item:magic") open("Inventory", "Add a Magic Item", "miSearchField")
+        else if (to === "feature" || to === "feat") open("Features", "", "featureFilter")
+        else if (to === "condition") open("Combat")
+        else if (to === "creature:mine") open("Creatures")
+        else if (to === "creature:bestiary") {
+            bestiaryDialog.open()
+            // its stat block; Back is the list, found by its name
+            Qt.callLater(function() {
+                var bi = bestiaryDialog.loadedItem
+                var field = findChildNamed(bi, "bestiarySearch")
+                if (field) field.text = entry.name
+                if (bi) bi.shown = entry.name
+            })
+        }
+    }
     // App-level destinations, not character-creation steps -- each
     // opens as a full-page modal dialog (see the MFullPageDialog
     // instances below) on top of whatever step screen is showing,
@@ -549,6 +628,13 @@ ApplicationWindow {
         objectName: "bestiaryDialog"
         dialogTitle: "Bestiary"
         contentSource: Qt.resolvedUrl("BestiaryScreen.qml")
+    }
+    MFullPageDialog {
+        id: searchDialog
+        objectName: "searchDialog"
+        dialogTitle: "Search"
+        contentSource: Qt.resolvedUrl("SearchScreen.qml")
+        onOpened: if (loadedItem) loadedItem.begin()
     }
     MFullPageDialog {
         id: referenceDialog
@@ -824,6 +910,7 @@ ApplicationWindow {
         height: window.height
         items: window.navItems
         utilityItems: window.utilityNavItems
+        showSearch: window.sheetMode
         onItemSelected: (screen) => {
             if (screen) {
                 stackView.replace(screenComp(screen))
@@ -905,14 +992,22 @@ ApplicationWindow {
     Connections {
         target: stackView
         function onBusyChanged() {
-            if (stackView.busy || window.pendingScrollSection === "") {
+            if (stackView.busy || (window.pendingScrollSection === "" && !window.pendingFind)) {
                 return
             }
             var target = window.pendingScrollSection
+            var find = window.pendingFind
             window.pendingScrollSection = ""
+            window.pendingFind = null
             var page = stackView.currentItem
-            if (page && typeof page.scrollToSection === "function") {
-                page.scrollToSection(target)
+            // a search's name in the page's own box first: the list it
+            // filters is then the right length to scroll through
+            if (find) {
+                var field = window.findChildNamed(page, find.field)
+                if (field) field.text = find.text
+            }
+            if (target !== "" && page && typeof page.scrollToSection === "function") {
+                Qt.callLater(function() { page.scrollToSection(target) })
             }
         }
     }
@@ -1282,6 +1377,9 @@ ApplicationWindow {
             }
         }
     }
+    // The portrait's menu and Move or zoom (tap the portrait on a sheet page)
+    PortraitDialogs { id: portraitDialogs }
+    function openPortraitMenu() { portraitDialogs.openMenu() }
     // A longer message to read (Green-Flame Blade's damage)
     MOptionsDialog {
         id: sheetMessageDialog
@@ -1434,6 +1532,13 @@ ApplicationWindow {
             var bi = bestiaryDialog.loadedItem
             if (bi && bi.shown !== "") bi.shown = ""
             else bestiaryDialog.close()
+            return
+        }
+        if (searchDialog.opened) {
+            // back from a result's details goes to the results first
+            var si = searchDialog.loadedItem
+            if (si && si.shown !== null) si.shown = null
+            else searchDialog.close()
             return
         }
         if (creditsDialog.opened) { creditsDialog.close(); return }

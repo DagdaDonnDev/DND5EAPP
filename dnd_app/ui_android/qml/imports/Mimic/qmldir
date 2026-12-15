@@ -11,6 +11,7 @@ MFullPageDialog 1.0 MFullPageDialog.qml
 MIcon 1.0 MIcon.qml
 MOptionsDialog 1.0 MOptionsDialog.qml
 MPickerDialog 1.0 MPickerDialog.qml
+MPortrait 1.0 MPortrait.qml
 MPulseDot 1.0 MPulseDot.qml
 MToggleButton 1.0 MToggleButton.qml
 MSlotBar 1.0 MSlotBar.qml

@@ -326,6 +326,115 @@ class CharacterSheetBridge(QObject):
     def background(self):
         return self.char.get("background", "")
 
+    # ── The portrait (core/portrait.py): their picture, else their
+    # class's emblem, else their initials -- MPortrait.qml draws it ──
+    _PORTRAIT_PX = 144      # the picture's circle: sharp at 48 dp on a 3x screen
+
+    def _portrait_info(self) -> dict:
+        from dnd_app.core import portrait as P
+        p = self.char.get("portrait") if isinstance(self.char.get("portrait"), dict) else {}
+        key = (len(p.get("image", "")), p.get("image", "")[:64], P.crop(self.char),
+               P.first_class(self.char), self.char.get("name", ""))
+        cached = getattr(self, "_portrait_cache", None)
+        if cached is None or cached[0] != key:
+            cached = self._portrait_cache = (key, P.qml_info(self.char, self._PORTRAIT_PX))
+        return cached[1]
+
+    @Property("QVariantMap", notify=statsChanged)
+    def portrait(self):
+        """{picture, emblem, colour, initials} -- see MPortrait.qml."""
+        return self._portrait_info()
+
+    @Property(bool, notify=statsChanged)
+    def hasPortraitPicture(self):
+        from dnd_app.core.portrait import has_picture
+        return has_picture(self.char)
+
+    @Property(str, notify=statsChanged)
+    def portraitClass(self):
+        """The class whose emblem shows without a picture ("" for none)."""
+        from dnd_app.core import portrait as P
+        return P.first_class(self.char) if P.emblem(self.char) else ""
+
+    @Property(str, notify=statsChanged)
+    def portraitFullPicture(self):
+        """The whole picture, for Move or zoom ("" for none)."""
+        from dnd_app.core.portrait import picture_url
+        return picture_url(self.char)
+
+    @Property(list, notify=statsChanged)
+    def portraitCrop(self):
+        """[x, y, zoom]: where the circle sits on the picture."""
+        from dnd_app.core.portrait import crop
+        return list(crop(self.char))
+
+    @Slot(str, result=bool)
+    def setPortraitFromUrl(self, url: str) -> bool:
+        """A picture picked in Android's file picker (a "file://" path, or a
+        "content://" link that only Qt's QFile can read) becomes theirs,
+        centred."""
+        from PySide6.QtCore import QFile, QIODevice, QUrl
+        from dnd_app.core.portrait import picture_from_bytes
+        qurl = QUrl(url)
+        data = None
+        if qurl.isLocalFile():
+            try:
+                with open(qurl.toLocalFile(), "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                data = None
+        else:
+            f = QFile(qurl.toString())
+            if f.open(QIODevice.OpenModeFlag.ReadOnly):
+                data = bytes(f.readAll())
+                f.close()
+        new = picture_from_bytes(data) if data else None
+        if new is None:
+            self.toastRequested.emit("That isn't a picture MIMIC can read. Try a PNG or JPEG.")
+            return False
+        self.char["portrait"] = new
+        self._changed()
+        return True
+
+    @Slot(float, float, float)
+    def setPortraitCrop(self, x: float, y: float, zoom: float):
+        from dnd_app.core.portrait import set_crop
+        set_crop(self.char, x, y, zoom)
+        self._changed()
+
+    @Slot()
+    def clearPortrait(self):
+        """Back to their class's emblem."""
+        from dnd_app.core.portrait import clear_picture
+        clear_picture(self.char)
+        self._changed()
+
+    # ── Search everywhere (the menu's Search; core/search.py) ──────────
+    @Slot()
+    def startSearch(self):
+        """List everything once, as the search page opens."""
+        from dnd_app.core.search import build_index
+        self._search_index = build_index(self.char)
+
+    @Slot(str, result="QVariantList")
+    def searchEverywhere(self, text: str):
+        """The rows for what's typed: a heading row ({"heading": "SPELLS"})
+        before each kind's results."""
+        from dnd_app.core import search as S
+        if getattr(self, "_search_index", None) is None:
+            self.startSearch()
+        rows = []
+        for kind, entries in S.search(self._search_index, text):
+            rows.append({"heading": S.HEADINGS[kind]})
+            for e in entries:
+                rows.append({k: v for k, v in e.items() if k != "also"} | {"icon": S.ICONS[kind], "heading": ""})
+        return rows
+
+    @Slot("QVariantMap", result="QVariantMap")
+    def searchDetails(self, entry):
+        from dnd_app.core.search import details
+        return details(self.char, dict(entry))
+
     @Property(str, notify=statsChanged)
     def alignment(self):
         return self.char.get("alignment", "")
@@ -4106,6 +4215,30 @@ class CharacterSheetBridge(QObject):
         self._changed()
         return text
 
+    # ── Session summary (core/session_log.py) ──────────────────────────
+    @Slot(result="QVariantList")
+    def sessionSinceOptions(self):
+        """The "Since" list: [{key, label}], the newest first."""
+        from dnd_app.core.session_log import since_options
+        return [{"key": k, "label": label} for k, label in since_options(self.char)]
+
+    @Slot(str, result="QVariantList")
+    def sessionSummary(self, since: str):
+        """What happened since then: [{key, title, text, on}]."""
+        from dnd_app.core.session_log import summary
+        return summary(self.char, since)
+
+    @Slot(int, str, "QVariantList", result=str)
+    def addSessionSummary(self, index: int, since: str, keys) -> str:
+        """The ticked parts under today's heading on page `index`. Returns
+        the page's new text ("" when nothing was added)."""
+        from dnd_app.core import session_log as SL
+        text = SL.summary_text(SL.summary(self.char, since), list(keys))
+        page = SL.add_to_notes(self.char, index, text) if text else ""
+        if page:
+            self._changed()
+        return page
+
     # Your background's suggestions for the four boxes
     _TRAIT_KIND = {"personalityTraits": "traits", "ideals": "ideals", "bonds": "bonds", "flaws": "flaws"}
 
@@ -4452,6 +4585,8 @@ class CharacterSheetBridge(QObject):
         char = self.char
         from dnd_app.core.hp_undo import clear_hp_undo
         clear_hp_undo(char)              # (after a rest, the last Damage or Heal stands)
+        from dnd_app.core import session_log
+        session_log.note(char, "rest", type="short")
         hd_model = char.get("hit_dice", {})
         cur, mx = char.get("current_hp", 0), char.get("max_hp", 0)
         healed = 0
@@ -4503,6 +4638,9 @@ class CharacterSheetBridge(QObject):
         clear_hp_undo(char)              # (after a rest, the last Damage or Heal stands)
         if long_rest_block_reason(char):   # backstop -- RestFlowDialog checks first
             return
+        from dnd_app.core import session_log
+        session_log.note(char, "rest", type="long")
+        session_log.mark(char, "long_rest")      # "since the last long rest"
         char["current_hp"] = char.get("max_hp", 0)
         char["temp_hp"] = 0
         restore_hit_dice_pool(char)

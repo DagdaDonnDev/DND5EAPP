@@ -2650,3 +2650,5 @@ def note_spell_cast(char, name) -> None:
     """A spell was cast this turn: the attack dialog then offers no other
     spell (the 2024 Divine Smite) until New Turn."""
     char.setdefault("_turn_spells", []).append(name)
+    from dnd_app.core.session_log import note
+    note(char, "spell", name=name)          # for the session summary

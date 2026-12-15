@@ -374,8 +374,20 @@ class SaveLoadBridge(QObject):
                 "modified": entry.get("modified", ""),
                 "filepath": entry.get("filepath", ""),
                 "folder": entry.get("folder", "") or "",
+                "portrait": self._entry_portrait(entry),
             })
         return out
+
+    def _entry_portrait(self, entry: dict) -> dict:
+        """A start-menu card's portrait (MPortrait.qml), remembered per
+        file and save so the list isn't redrawn from scratch each time."""
+        from dnd_app.core.portrait import qml_info
+        cache = self.__dict__.setdefault("_portrait_cache", {})
+        key = (entry.get("filepath", ""), entry.get("modified", ""))
+        if key not in cache:
+            cache[key] = qml_info({"name": entry.get("name", ""), "classes": entry.get("classes", []),
+                                   "portrait": entry.get("portrait")}, 156)
+        return cache[key]
 
     @Property(list, notify=savedListChanged)
     def savedCharacterFolders(self):
@@ -753,4 +765,34 @@ class SaveLoadBridge(QObject):
             return False
         self._set_error("")
         self.toastRequested.emit(f"Exported {os.path.basename(filepath)}")
+        return True
+
+    # ── Spell cards (core/spell_cards.py) ─────────────────────────────
+    @Slot(result="QVariantList")
+    def spellCardChoices(self):
+        """The "which spells" options: [{key, label, count}]."""
+        from dnd_app.core.spell_cards import spell_choices
+        return [{"key": k, "label": label, "count": n} for k, label, n in spell_choices(self.char)]
+
+    @Slot(str, str, bool, bool, result=bool)
+    def exportSpellCards(self, which: str, size: str, numbers: bool, save_ink: bool) -> bool:
+        """Spell cards to print, into this character's export folder
+        ("<name> - Spell cards.pdf"), as desktop's Export → Spell cards."""
+        from dnd_app.core.spell_cards import export_spell_cards
+        name = _character_folder_name(self.char)
+        filepath = os.path.join(_character_export_dir(self.char), f"{name} - Spell cards.pdf")
+        made = {}
+        try:
+            def _write(path):
+                made["n"] = export_spell_cards(self.char, path, which, size, numbers, save_ink)
+            filepath = _write_export(filepath, _write)
+        except Exception as e:
+            self._set_error(f"Couldn't make the spell cards: {e}")
+            return False
+        n = made.get("n", 0)
+        if not n:
+            self.toastRequested.emit("No spells to put on cards")
+            return False
+        self._set_error("")
+        self.toastRequested.emit(f"{n} spell card{'s' if n != 1 else ''}: {os.path.basename(filepath)}")
         return True

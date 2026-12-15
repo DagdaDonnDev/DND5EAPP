@@ -284,14 +284,28 @@ Page {
                 visible: root.view === "page"
                 Layout.fillWidth: true
                 spacing: 8
-                MButton {
-                    objectName: "notesNewEntry"
-                    Layout.alignment: Qt.AlignRight
-                    primary: false; implicitHeight: 36; text: "+ New entry · today's date"
-                    onClicked: {
-                        pageArea.saveIfChanged()
-                        pageArea.text = sheetBridge.notesNewEntry(root.pageIndex)
-                        pageArea.boundIndex = root.pageIndex
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    MButton {
+                        objectName: "notesNewEntry"
+                        Layout.fillWidth: true
+                        primary: false; implicitHeight: 36; text: "+ New entry · today"
+                        onClicked: {
+                            pageArea.saveIfChanged()
+                            pageArea.text = sheetBridge.notesNewEntry(root.pageIndex)
+                            pageArea.boundIndex = root.pageIndex
+                        }
+                    }
+                    MButton {
+                        objectName: "notesSessionSummary"
+                        Layout.fillWidth: true
+                        primary: false; implicitHeight: 36; text: "Session summary"
+                        iconName: "notes"; iconSize: 15
+                        onClicked: {
+                            pageArea.saveIfChanged()
+                            summaryDialog.begin()
+                        }
                     }
                 }
                 MTextArea {
@@ -312,6 +326,141 @@ Page {
                             sheetBridge.setNotesPageText(boundIndex, text)
                     }
                     onEditingFinished: saveIfChanged()
+                }
+            }
+        }
+    }
+
+    // ── Session summary: what happened since a point you pick, each part
+    // ticked or not, added under today's heading (core/session_log.py) ──
+    Dialog {
+        id: summaryDialog
+        objectName: "sessionSummaryDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(parent ? parent.width - 32 : 360, 440)
+        height: Math.min(implicitHeight, parent ? parent.height - 64 : 640)
+        padding: 16
+        background: Rectangle { color: Theme.surf; radius: 12; border.color: Theme.border }
+        Overlay.modal: Rectangle { color: Theme.scrim }
+
+        property var sinces: []
+        property int sinceIndex: 0
+        property var parts: []
+        property var ticked: ({})
+        function begin() {
+            sinces = sheetBridge.sessionSinceOptions()
+            sinceIndex = 0
+            fill()
+            open()
+        }
+        function fill() {
+            parts = sinces.length ? sheetBridge.sessionSummary(sinces[sinceIndex].key) : []
+            var t = {}
+            for (var i = 0; i < parts.length; ++i) t[parts[i].key] = parts[i].on
+            ticked = t
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                text: "Session summary"
+                color: Theme.gold2
+                font.pixelSize: Theme.fsHead
+                font.bold: true
+            }
+            Label {
+                text: "What happened, to add under today's heading. Untick what you don't want."
+                color: Theme.text2
+                font.pixelSize: Theme.fsSmall
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label { text: "Since"; color: Theme.text2; font.pixelSize: Theme.fsSmall }
+                ComboBox {
+                    objectName: "sessionSince"
+                    Layout.fillWidth: true
+                    model: summaryDialog.sinces.map(o => o.label)
+                    currentIndex: summaryDialog.sinceIndex
+                    onActivated: (i) => { summaryDialog.sinceIndex = i; summaryDialog.fill() }
+                }
+            }
+            Flickable {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredHeight: Math.min(partsCol.implicitHeight, 380)
+                contentHeight: partsCol.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ColumnLayout {
+                    id: partsCol
+                    width: parent.width
+                    spacing: 2
+                    Label {
+                        visible: summaryDialog.parts.length === 0
+                        text: "Nothing to sum up since then."
+                        color: Theme.text3
+                        font.pixelSize: Theme.fsSmall
+                    }
+                    Repeater {
+                        model: summaryDialog.parts
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            MCheckBox {
+                                objectName: "sessionPart_" + modelData.key
+                                Layout.fillWidth: true
+                                text: modelData.title
+                                textColor: Theme.text
+                                textSize: Theme.fsBody
+                                checked: summaryDialog.ticked[modelData.key] === true
+                                onToggled: {
+                                    var t = Object.assign({}, summaryDialog.ticked)
+                                    t[modelData.key] = checked
+                                    summaryDialog.ticked = t
+                                }
+                            }
+                            Label {
+                                text: modelData.text
+                                color: Theme.text2
+                                font.pixelSize: Theme.fsSmall
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 34
+                                Layout.bottomMargin: 6
+                            }
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 8
+                MButton {
+                    primary: false
+                    Layout.fillWidth: true
+                    text: "Cancel"
+                    onClicked: summaryDialog.close()
+                }
+                MButton {
+                    objectName: "sessionSummaryAdd"
+                    Layout.fillWidth: true
+                    text: "Add to page"
+                    enabled: summaryDialog.parts.some(p => summaryDialog.ticked[p.key])
+                    onClicked: {
+                        var keys = summaryDialog.parts.filter(p => summaryDialog.ticked[p.key]).map(p => p.key)
+                        var page = sheetBridge.addSessionSummary(root.pageIndex, summaryDialog.sinces[summaryDialog.sinceIndex].key, keys)
+                        if (page !== "") {
+                            pageArea.text = page
+                            pageArea.boundIndex = root.pageIndex
+                        }
+                        summaryDialog.close()
+                    }
                 }
             }
         }

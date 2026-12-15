@@ -64,6 +64,7 @@ SHORTCUTS = [
     ("Ctrl+R", "Rest, short rest picked"),
     ("Ctrl+Shift+R", "Rest, long rest picked"),
     ("Ctrl+1 … Ctrl+9", "Jump to that tab"),
+    ("Ctrl+K", "Search everywhere: any spell, action, item, feature, creature or page"),
     ("Ctrl+F", "The search box of the tab you're on, or the start screen's"),
     ("Ctrl+,", "Settings"),
     ("Ctrl+Q", "Quit"),
@@ -280,6 +281,10 @@ class StartMenu(QWidget):
                 row.setStyleSheet(f"QFrame#savedRow{{background:{SURF};border:1px solid {BORDER};border-radius:10px;}}"
                                   f"QFrame#savedRow:hover{{border-color:{BORDER2};background:{SURF2};}}")
                 rl = QHBoxLayout(row); rl.setContentsMargins(16,10,16,10); rl.setSpacing(12)
+                from dnd_app.ui_desktop.portrait import PortraitView
+                pic = PortraitView({"name": entry.get("name", ""), "classes": entry.get("classes", []),
+                                    "portrait": entry.get("portrait")}, 48)
+                rl.addWidget(pic)
                 col = QVBoxLayout(); col.setSpacing(3)
                 col.addWidget(_lbl(entry.get("name") or "Unknown", TEXT, FS_BODY+2, bold=True, wrap=False))
                 col.addWidget(_lbl(entry.get("summary", ""), TEXT2, FS_SMALL, wrap=False))
@@ -1156,7 +1161,7 @@ class CharacterCreatorApp(QMainWindow):
         # button, the Bestiary the Creatures tab. Their keys still work (the
         # window's own actions), and Reference lists them (SHORTCUTS).
         for keys, slot in (("Ctrl+D", self._open_dice_roller), ("Ctrl+B", lambda: self._open_bestiary()),
-                           ("Ctrl+Shift+B", self._open_creatures)):
+                           ("Ctrl+Shift+B", self._open_creatures), ("Ctrl+K", self._open_search)):
             a = QAction(self); a.setShortcut(keys); a.triggered.connect(slot); self.addAction(a)
 
         # Settings/Credits are single actions, not menus with one item
@@ -1694,6 +1699,13 @@ class CharacterCreatorApp(QMainWindow):
             self._dice_roller.show()
         else:
             self._dice_roller.raise_(); self._dice_roller.activateWindow()
+
+    def _open_search(self):
+        """Ctrl+K: search everywhere on the open sheet (ui_desktop/search_palette.py)."""
+        sheet = getattr(self, "_sheet", None)
+        if sheet is not None and self._stack.currentWidget() is sheet:
+            from dnd_app.ui_desktop.search_palette import open_search
+            open_search(sheet)
 
     def _open_creatures(self):
         """Ctrl+Shift+B: the open sheet's Creatures tab."""

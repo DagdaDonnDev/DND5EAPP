@@ -138,7 +138,7 @@ Page {
                     objectName: "startCard_" + modelData.name
                     visible: root.found(modelData)
                     width: content.width
-                    height: Math.max(64, cardText.implicitHeight + 20)
+                    height: Math.max(68, cardText.implicitHeight + 20)
                     radius: 10
                     color: tap.pressed ? Theme.surf2 : Theme.surf
                     border.color: Theme.border
@@ -152,9 +152,15 @@ Page {
                     }
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 14
+                        anchors.leftMargin: 12
                         anchors.rightMargin: 4
                         spacing: 4
+                        MPortrait {
+                            size: 48
+                            info: card.modelData.portrait
+                            Layout.rightMargin: 8
+                            Layout.alignment: Qt.AlignVCenter
+                        }
                         ColumnLayout {
                             id: cardText
                             Layout.fillWidth: true

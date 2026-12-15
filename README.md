@@ -120,6 +120,9 @@ To bring in a paper character, use **Import PDF Sheet** on the start screen with
 | Choices | Choices | **Level Up** and **Level Down**, a row per class with its subclass and ⋯ (change the class, or remove it), your identity, and anything still to pick |
 
 - **The magnifying glass opens the details** of a spell, item or feat, on both apps.
+- **Search everything:** Ctrl+K on desktop (on Android, the search box at the top of the menu) finds any spell, action, item, feature, feat, condition, creature or page by name, yours first, and says where it lives. Enter or a tap goes there; the magnifying glass shows its details.
+- **Session summary:** on one of your Notes pages, **Session summary** (beside **+ New entry**) lists what happened since you opened the character, the last summary or the last long rest: damage and healing, spells cast, items used up, what you gained (XP, items, gold) and rests, plus your rolls if you want them. Untick what you don't want and it goes under today's heading, as text you can edit.
+- **Your picture:** click the round portrait beside your name at the top of the sheet (tap it on Android) to use a picture of your own, then drag and zoom it into the circle. Without one, it's your class's emblem.
 - **On desktop, right-click a row** for everything else it can do (Cast, Study, Remove…) and hover anything for its numbers. **On Android, press and hold.**
 - **Rest** sits at the top of the desktop sheet (and in the Android menu). It asks short or long, shows what the rest gives back, takes the hit dice to spend, offers what you can change on it (prepared spells, a pact weapon, an Armorer's model…), and lists everything else it lets you do, from Song of Rest to attuning to an item.
 - **Help on a rest** is ticked there too: your Song of Rest or Chef's food (tick it, then say what you rolled), Celestial Resilience's temporary hit points, Tireless, and what your party gives you (a bard's song, a chef's food, an ally's Inspiring Leader).
@@ -217,6 +220,7 @@ To bring in a paper character, use **Import PDF Sheet** on the start screen with
 - **Between your phone and your computer**, copy the `.json` file across. Open it with **File → Open…** (Ctrl+O), or **Save & Export → Import…** on Android.
 - **File → Duplicate Character** (Ctrl+Shift+D) makes a copy to try a different build on.
 - **Export** (Ctrl+E): the official character sheet, filled in, as a PDF, or a plain-text summary for your DM. Android can export the character file too.
+- **Spell cards** (Export → Spell cards; on Android, Save & Export → Spell cards): a PDF of cards to print and cut out, one for each spell: the spells you can cast now, every spell you know, or your ★ favourites, nine playing cards or four index cards to a page. Each card has the spell's casting time, range, components and duration, what it does, what a higher slot adds, and (if you like) your own save DC, attack and damage, with a bar in your class's colour. **Save ink** prints them white with black lines.
 - **Importing a PDF sheet** (the start screen, or File → Import from PDF Sheet…):
   - only the official 5e sheet works; D&D Beyond's PDF and homemade sheets can't be read
   - it has to be typed in: a scan, photo or handwritten sheet has no text to read
@@ -255,6 +259,7 @@ Open them with **Ctrl+,** on desktop, or from the menu on Android.
 | Ctrl+R | Rest, short rest picked |
 | Ctrl+Shift+R | Rest, long rest picked |
 | Ctrl+1 … Ctrl+9 | Jump to that tab (each tab's tooltip says its keys) |
+| Ctrl+K | Search everywhere: any spell, action, item, feature, creature or page |
 | Ctrl+F | The search box of the tab you're on, or the start screen's |
 | Ctrl+, | Settings |
 | Ctrl+Q | Quit |
@@ -406,3 +411,5 @@ D&D 5e content is used under the Open Gaming License (OGL) and/or with permissio
 - PySide6 (Qt), for both the desktop and Android interfaces
 - PyInstaller, for packaging the desktop app into a single executable
 - Buildozer and python-for-android, for packaging the Android app
+
+**Class emblems** (the pictures for characters without one of their own): icons made by Lorc and Delapouite, from [game-icons.net](https://game-icons.net), under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
