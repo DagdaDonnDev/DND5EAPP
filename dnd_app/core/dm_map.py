@@ -1,0 +1,546 @@
+"""The DM screen's battle maps (no Qt): what's on them, and the geometry.
+
+A map is a grid of 5-ft squares, with one or more floors (a building's
+storeys, a cellar). On each floor:
+  cells   squares with ground in them: "floor", "difficult", "water", "pit"
+  edges   walls, doors and windows, each one square long, on the lines
+          between squares or corner to corner across one (for caves):
+          "x,y,h" (x,y)-(x+1,y)    "x,y,v" (x,y)-(x,y+1)
+          "x,y,d" (x,y)-(x+1,y+1)  "x,y,a" (x+1,y)-(x,y+1)
+Across floors:
+  stairs  a rectangle that climbs one way, from the floor it's on to
+          another ("stairs" with steps, or a "slope" for a tunnel or cave)
+  pieces  the party and the monsters, each tied to its initiative entry
+  areas   spell areas: sphere, cylinder, cube, cone, line; they stay on
+          the map until removed (a Wall of Fire, a Fog Cloud) and stop at
+          walls, as total cover stops a spell's area
+  lines   traced lines at any angle, for a map made from a picture:
+          {fid: [{"id", "kind", "pts": [[x, y], ...]}]}, kind "wall"
+          (stops moving and seeing), "cliff" (a ledge or drop: stops
+          moving, not seeing) or "foliage" (trees, bushes: stops seeing,
+          not moving)
+A floor can have a picture under it ("image": {"file", "x", "y", "w",
+"opacity"}, x, y its top-left corner and w its width, in squares), and
+the map's "grid" says whether the grid lines are drawn. "lights" are
+light sources put down on a floor ({"id", "floor", "x", "y", "name",
+"bright", "dim"}), and a floor's "light" is its own: "bright", "dim" or
+"dark" (see dm_vision.py, which also keeps the fog of war in m["fog"]).
+"props" are blocks standing on a floor, for crates, chests, tables,
+carts, pillars: {"id", "floor", "name", "x", "y" (its middle, in
+squares), "w", "d", "h" (width, depth and height in feet), "angle",
+"colour", "sides", "top"}. "sides" are its four sides (back, right,
+front, left, as it faces with no turn: back is up the map) and "top" its
+top, each "solid", "clear" (see-through: glass, bars, a fence) or "open":
+a table is a top on legs, a counter is open at the back, a tunnel at both
+ends. The solid sides of one as tall as a person (SIGHT_FT) or taller
+block sight and spells as a wall does; a lower one is cover you can see
+over.
+Positions are in squares; a piece's x, y is its top-left square.
+"""
+import copy
+import math
+import uuid
+
+SQUARE_FT = 5
+TERRAIN = ("floor", "difficult", "water", "pit")
+TERRAIN_NAMES = {"floor": "Floor", "difficult": "Difficult terrain", "water": "Water", "pit": "Pit"}
+EDGE_KINDS = ("wall", "door", "open", "window")      # "open": a door standing open
+SIZES = ("Tiny", "Small", "Medium", "Large", "Huge", "Gargantuan")
+SIZE_SQUARES = {"Tiny": 1, "Small": 1, "Medium": 1, "Large": 2, "Huge": 3, "Gargantuan": 4}
+SIZE_DRAW = {"Tiny": 0.5, "Small": 0.8, "Medium": 0.9, "Large": 1.9, "Huge": 2.85, "Gargantuan": 3.8}
+SHAPES = ("sphere", "cylinder", "cube", "cone", "line")
+SHAPE_NAMES = {"sphere": "Sphere (radius)", "cylinder": "Cylinder (radius)", "cube": "Cube",
+               "cone": "Cone", "line": "Line"}
+
+# what the Area tool offers first: (name, shape, size ft, line width ft, colour)
+AREA_PRESETS = (
+    ("Fireball", "sphere", 20, 5, "#e8590c"),
+    ("Burning Hands", "cone", 15, 5, "#f08c00"),
+    ("Lightning Bolt", "line", 100, 5, "#4dabf7"),
+    ("Thunderwave", "cube", 15, 5, "#748ffc"),
+    ("Wall of Fire", "line", 60, 5, "#fa5252"),
+    ("Spirit Guardians", "sphere", 15, 5, "#fcc419"),
+    ("Fog Cloud", "sphere", 20, 5, "#adb5bd"),
+    ("Darkness", "sphere", 15, 5, "#343a40"),
+    ("Web", "cube", 20, 5, "#e9ecef"),
+    ("Cloudkill", "sphere", 20, 5, "#94d82d"),
+    ("Moonbeam", "cylinder", 5, 5, "#d0bfff"),
+    ("Cone of Cold", "cone", 60, 5, "#99e9f2"),
+    ("Hunger of Hadar", "sphere", 20, 5, "#5f3dc4"),
+    ("Silence", "sphere", 20, 5, "#868e96"),
+)
+# spells that make a wall or fill a space where the caster puts them,
+# rather than spreading out from a point: walls don't cut them short
+THROUGH_WALLS = {"Wall of Fire", "Web", "Moonbeam", "Silence", "Darkness", "Hunger of Hadar"}
+LINE_KINDS = ("wall", "cliff", "foliage")
+LINE_NAMES = {"wall": "Wall, rock (stops moving and seeing)",
+              "cliff": "Cliff, ledge, fence (stops moving, not seeing)",
+              "foliage": "Trees, bushes (stop seeing, not moving)"}
+# (name, width ft, depth ft, height ft) for the Block tool
+PROPS = (("Crate", 5, 5, 4), ("Chest", 5, 2.5, 3), ("Barrel", 2.5, 2.5, 4), ("Table", 10, 5, 3),
+         ("Counter", 10, 5, 4), ("Cart", 5, 10, 5), ("Bookcase", 5, 2.5, 7), ("Pillar", 5, 5, 20),
+         ("Boulder", 10, 10, 8), ("Tunnel", 5, 15, 6))
+FACE_STATES = ("solid", "clear", "open")
+FACE_NAMES = {"solid": "Solid", "clear": "See-through", "open": "Open"}
+_S, _O = "solid", "open"
+# (sides: back, right, front, left; top)
+PROP_FORMS = {"solid": ((_S, _S, _S, _S), _S), "table": ((_O, _O, _O, _O), _S), "counter": ((_O, _S, _S, _S), _S),
+              "tunnel": ((_O, _S, _O, _S), _S), "walls": ((_S, _S, _S, _S), _O)}
+PROP_FORM_NAMES = {"solid": "Solid", "table": "Table: a top on legs", "counter": "Counter: open at the back",
+                   "tunnel": "Tunnel: open at both ends", "walls": "Walls, no top"}
+PROP_DEFAULT_FORM = {"Table": "table", "Counter": "counter", "Tunnel": "tunnel"}
+PROP_COLOURS = ("#8d6e4c", "#a8743f", "#6b7280", "#495057", "#7c5c3b", "#5c7cfa", "#2f9e44", "#c92a2a")
+SIGHT_FT = 6
+AREA_COLOURS = ("#e8590c", "#fa5252", "#f08c00", "#fcc419", "#94d82d", "#40c057",
+                "#4dabf7", "#748ffc", "#d0bfff", "#adb5bd", "#343a40")
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:8]
+
+
+def blank_map(name="New map", w=30, h=20) -> dict:
+    return {"id": new_id(), "name": name, "w": int(w), "h": int(h),
+            "floors": [{"id": "f0", "name": "Ground floor", "level": 0}],
+            "cells": {"f0": {}}, "edges": {"f0": {}}, "lines": {"f0": []},
+            "stairs": [], "pieces": [], "areas": [], "lights": [], "props": [], "grid": True}
+
+
+def tidy(m: dict) -> dict:
+    """Fill in anything an older or hand-edited map is missing."""
+    m.setdefault("id", new_id()); m.setdefault("name", "Map")
+    m.setdefault("w", 30); m.setdefault("h", 20)
+    if not m.get("floors"):
+        m["floors"] = [{"id": "f0", "name": "Ground floor", "level": 0}]
+    for key in ("cells", "edges"):
+        m.setdefault(key, {})
+        for f in m["floors"]:
+            m[key].setdefault(f["id"], {})
+    m.setdefault("lines", {})
+    for f in m["floors"]:
+        m["lines"].setdefault(f["id"], [])
+    for key in ("stairs", "pieces", "areas", "lights", "props"):
+        m.setdefault(key, [])
+    m.setdefault("grid", True)
+    return m
+
+
+def floor_ids(m):
+    return [f["id"] for f in m["floors"]]
+
+
+def floor_name(m, fid):
+    return next((f["name"] for f in m["floors"] if f["id"] == fid), fid)
+
+
+def add_floor(m, name, level) -> str:
+    fid = "f" + new_id()[:5]
+    m["floors"].append({"id": fid, "name": name, "level": int(level)})
+    m["floors"].sort(key=lambda f: f["level"])
+    m["cells"][fid] = {}; m["edges"][fid] = {}; m.setdefault("lines", {})[fid] = []
+    return fid
+
+
+def remove_floor(m, fid):
+    if len(m["floors"]) <= 1:
+        return
+    m["floors"] = [f for f in m["floors"] if f["id"] != fid]
+    m["cells"].pop(fid, None); m["edges"].pop(fid, None); m.get("lines", {}).pop(fid, None)
+    for key in ("stairs", "pieces", "areas", "lights", "props"):
+        m[key] = [o for o in m.get(key, []) if o.get("floor") != fid]
+    for s in m["stairs"]:
+        if s.get("to") == fid:
+            s["to"] = None
+
+
+# ── edges ───────────────────────────────────────────────────────────────────
+
+def ekey(x, y, o) -> str:
+    return f"{x},{y},{o}"
+
+
+def parse_ekey(k):
+    x, y, o = k.split(",")
+    return int(x), int(y), o
+
+
+def edge_points(k):
+    x, y, o = parse_ekey(k) if isinstance(k, str) else k
+    if o == "h":
+        return (x, y), (x + 1, y)
+    if o == "v":
+        return (x, y), (x, y + 1)
+    if o == "d":
+        return (x, y), (x + 1, y + 1)
+    return (x + 1, y), (x, y + 1)
+
+
+def snap_line(ax, ay, bx, by):
+    """The end point moved so the line runs across, down, or at 45°."""
+    dx, dy = bx - ax, by - ay
+    if abs(dx) > 2 * abs(dy):
+        return bx, ay
+    if abs(dy) > 2 * abs(dx):
+        return ax, by
+    n = max(abs(dx), abs(dy))
+    return ax + n * (1 if dx >= 0 else -1), ay + n * (1 if dy >= 0 else -1)
+
+
+def line_edges(ax, ay, bx, by) -> list:
+    """The one-square edges along a line between two corners (after
+    snap_line)."""
+    bx, by = snap_line(ax, ay, bx, by)
+    out = []
+    sx = (bx > ax) - (bx < ax)
+    sy = (by > ay) - (by < ay)
+    x, y = ax, ay
+    while (x, y) != (bx, by):
+        nx, ny = x + sx, y + sy
+        if sy == 0:
+            out.append(ekey(min(x, nx), y, "h"))
+        elif sx == 0:
+            out.append(ekey(x, min(y, ny), "v"))
+        elif sx == sy:
+            out.append(ekey(min(x, nx), min(y, ny), "d"))
+        else:
+            out.append(ekey(min(x, nx), min(y, ny), "a"))
+        x, y = nx, ny
+    return out
+
+
+def rect_outline(x0, y0, x1, y1) -> list:
+    """The edges round the squares x0..x1-1, y0..y1-1."""
+    out = []
+    for x in range(x0, x1):
+        out += [ekey(x, y0, "h"), ekey(x, y1, "h")]
+    for y in range(y0, y1):
+        out += [ekey(x0, y, "v"), ekey(x1, y, "v")]
+    return out
+
+
+def nearest_edge(px, py):
+    """The square-long edge (across or down) nearest a point, and how far."""
+    best = None
+    fx, fy = math.floor(px), math.floor(py)
+    for k in (ekey(fx, fy, "h"), ekey(fx, fy + 1, "h"), ekey(fx, fy, "v"), ekey(fx + 1, fy, "v"),
+              ekey(fx, fy, "d"), ekey(fx, fy, "a")):
+        (ax, ay), (bx, by) = edge_points(k)
+        d = _point_seg_dist(px, py, ax, ay, bx, by)
+        if k.endswith("d") or k.endswith("a"):
+            d += 0.08            # the square's own sides win a near tie
+        if best is None or d < best[1]:
+            best = (k, d)
+    return best
+
+
+def _point_seg_dist(px, py, ax, ay, bx, by):
+    vx, vy = bx - ax, by - ay
+    L = vx * vx + vy * vy
+    t = 0 if L == 0 else max(0, min(1, ((px - ax) * vx + (py - ay) * vy) / L))
+    cx, cy = ax + t * vx, ay + t * vy
+    return math.hypot(px - cx, py - cy)
+
+
+def blocking_segments(m, fid, kinds=("wall", "door", "window")) -> list:
+    """What stops a spell's area: walls, closed doors and windows, and the
+    traced walls (not cliffs or trees)."""
+    return [(*edge_points(k)[0], *edge_points(k)[1])
+            for k, kind in m["edges"].get(fid, {}).items() if kind in kinds] + \
+        (line_segments(m, fid, ("wall",)) + prop_segments(m, fid) if "wall" in kinds else [])
+
+
+def new_prop(fid, name, x, y, w, d, h, angle=0, colour=None, form=None) -> dict:
+    sides, top = PROP_FORMS[form or PROP_DEFAULT_FORM.get(name, "solid")]
+    return {"id": new_id(), "floor": fid, "name": name, "x": x, "y": y, "w": w, "d": d, "h": h,
+            "angle": angle, "colour": colour or PROP_COLOURS[0], "sides": list(sides), "top": top}
+
+
+def face_state(v) -> str:
+    """A side or top as "solid", "clear" or "open" (older maps: True/False)."""
+    if isinstance(v, str) and v in FACE_STATES:
+        return v
+    return "solid" if v else "open"
+
+
+def prop_sides(pr) -> list:
+    return [face_state(v) for v in (pr.get("sides") or (1, 1, 1, 1))]
+
+
+def prop_top(pr) -> str:
+    return face_state(pr.get("top", True))
+
+
+def prop_form(pr) -> str:
+    """Which of PROP_FORMS the block is, or "" for one of its own."""
+    now = (tuple(prop_sides(pr)), prop_top(pr))
+    return next((k for k, v in PROP_FORMS.items() if v == now), "")
+
+
+def prop_corners(pr) -> list:
+    """The block's four corners in squares, turned by its angle."""
+    a = math.radians(pr.get("angle", 0))
+    hw, hd = pr["w"] / SQUARE_FT / 2, pr["d"] / SQUARE_FT / 2
+    ux, uy, vx, vy = math.cos(a), math.sin(a), -math.sin(a), math.cos(a)
+    return [(pr["x"] + sx * hw * ux + sy * hd * vx, pr["y"] + sx * hw * uy + sy * hd * vy)
+            for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+
+
+def prop_segments(m, fid, tall_only=True) -> list:
+    """The sides of the blocks (only those tall enough to hide behind)."""
+    out = []
+    for pr in m.get("props", []):
+        if pr.get("floor") == fid and (not tall_only or pr.get("h", 0) >= SIGHT_FT):
+            c = prop_corners(pr)
+            sides = prop_sides(pr)
+            out += [(*c[i], *c[(i + 1) % 4]) for i in range(4) if sides[i] == "solid"]
+    return out
+
+
+def prop_at(m, fid, x, y):
+    for pr in reversed(m.get("props", [])):
+        if pr.get("floor") == fid and _in_poly(x, y, prop_corners(pr)):
+            return pr
+    return None
+
+
+def line_segments(m, fid, kinds=LINE_KINDS) -> list:
+    """The traced lines of those kinds, as (ax, ay, bx, by) segments."""
+    out = []
+    for ln in m.get("lines", {}).get(fid, []):
+        if ln.get("kind", "wall") in kinds:
+            pts = ln["pts"]
+            out += [(*pts[i], *pts[i + 1]) for i in range(len(pts) - 1)]
+    return out
+
+
+def nearest_line(m, fid, x, y):
+    """(the traced line nearest the point, how far) or None."""
+    best = None
+    for ln in m.get("lines", {}).get(fid, []):
+        pts = ln["pts"]
+        for i in range(len(pts) - 1):
+            d = _point_seg_dist(x, y, *pts[i], *pts[i + 1])
+            if best is None or d < best[1]:
+                best = (ln, d)
+    return best
+
+
+def _crosses(ax, ay, bx, by, s, eps=1e-6):
+    cx, cy, dx, dy = s
+    rx, ry = bx - ax, by - ay
+    qx, qy = dx - cx, dy - cy
+    den = rx * qy - ry * qx
+    if abs(den) < 1e-12:
+        return False
+    t = ((cx - ax) * qy - (cy - ay) * qx) / den
+    u = ((cx - ax) * ry - (cy - ay) * rx) / den
+    return eps < t < 1 - eps and -eps <= u <= 1 + eps
+
+
+def clear_line(ax, ay, bx, by, segs) -> bool:
+    """Nothing in `segs` between the two points."""
+    lo_x, hi_x = min(ax, bx) - 1e-9, max(ax, bx) + 1e-9
+    lo_y, hi_y = min(ay, by) - 1e-9, max(ay, by) + 1e-9
+    for s in segs:
+        if max(s[0], s[2]) < lo_x or min(s[0], s[2]) > hi_x or max(s[1], s[3]) < lo_y or min(s[1], s[3]) > hi_y:
+            continue
+        if _crosses(ax, ay, bx, by, s):
+            return False
+    return True
+
+
+# ── spell areas ─────────────────────────────────────────────────────────────
+
+def area_from_preset(name, fid, x, y, angle=0.0) -> dict:
+    p = next((p for p in AREA_PRESETS if p[0] == name), None) or ("Area", "sphere", 20, 5, "#e8590c")
+    return {"id": new_id(), "floor": fid, "name": p[0], "shape": p[1], "size": p[2], "width": p[3],
+            "colour": p[4], "x": x, "y": y, "angle": angle, "through": p[0] in THROUGH_WALLS}
+
+
+def area_outline(a) -> list:
+    """The template's corners in squares (a circle is a many-sided polygon)."""
+    x, y = a["x"], a["y"]
+    s = a["size"] / SQUARE_FT
+    ang = math.radians(a.get("angle", 0))
+    ux, uy = math.cos(ang), math.sin(ang)          # along
+    vx, vy = -uy, ux                               # across
+    shape = a["shape"]
+    if shape in ("sphere", "cylinder"):
+        return [(x + s * math.cos(t * math.pi / 24), y + s * math.sin(t * math.pi / 24)) for t in range(48)]
+    if shape == "cone":
+        return [(x, y), (x + s * ux + s / 2 * vx, y + s * uy + s / 2 * vy),
+                (x + s * ux - s / 2 * vx, y + s * uy - s / 2 * vy)]
+    if shape == "line":
+        hw = a.get("width", 5) / SQUARE_FT / 2
+        return [(x + hw * vx, y + hw * vy), (x + s * ux + hw * vx, y + s * uy + hw * vy),
+                (x + s * ux - hw * vx, y + s * uy - hw * vy), (x - hw * vx, y - hw * vy)]
+    # cube: the origin on the middle of one face, the cube out from it
+    return [(x + s / 2 * vx, y + s / 2 * vy), (x + s * ux + s / 2 * vx, y + s * uy + s / 2 * vy),
+            (x + s * ux - s / 2 * vx, y + s * uy - s / 2 * vy), (x - s / 2 * vx, y - s / 2 * vy)]
+
+
+def _in_poly(px, py, poly):
+    inside = False
+    n = len(poly)
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]; xj, yj = poly[j]
+        if (yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def area_cells(m, a) -> set:
+    """The squares the area touches: those whose centre is inside the
+    template and in a clear line from its origin (walls, closed doors and
+    windows stop it). A line's or a cube's origin is its own edge, so the
+    line from the origin is taken from the nearest point of that edge."""
+    poly = area_outline(a)
+    xs = [p[0] for p in poly]; ys = [p[1] for p in poly]
+    segs = blocking_segments(m, a.get("floor", "f0"))
+    shape = a["shape"]
+    ang = math.radians(a.get("angle", 0))
+    out = set()
+    for cx in range(max(0, math.floor(min(xs))), min(m["w"], math.ceil(max(xs)) + 1)):
+        for cy in range(max(0, math.floor(min(ys))), min(m["h"], math.ceil(max(ys)) + 1)):
+            px, py = cx + 0.5, cy + 0.5
+            if shape in ("sphere", "cylinder"):
+                if math.hypot(px - a["x"], py - a["y"]) > a["size"] / SQUARE_FT + 1e-9:
+                    continue
+            else:
+                # a square at least half covered counts (a cone, narrow near
+                # its point, a little less)
+                hits = sum(_in_poly(cx + (i + .5) / 4, cy + (j + .5) / 4, poly) for i in range(4) for j in range(4))
+                if hits < (6 if shape == "cone" else 8):
+                    continue
+            ox, oy = a["x"], a["y"]
+            if shape in ("line", "cube"):
+                # from the point on the origin's face level with this square
+                vx, vy = -math.sin(ang), math.cos(ang)
+                along = (px - ox) * vx + (py - oy) * vy
+                half = (a.get("width", 5) if shape == "line" else a["size"]) / SQUARE_FT / 2
+                along = max(-half, min(half, along))
+                ox, oy = ox + along * vx - 0.01 * math.cos(ang), oy + along * vy - 0.01 * math.sin(ang)
+            if a.get("through") or clear_line(ox, oy, px, py, segs):
+                out.add((cx, cy))
+    return out
+
+
+# ── pieces ──────────────────────────────────────────────────────────────────
+
+def piece_cells(p) -> set:
+    n = SIZE_SQUARES.get(p.get("size", "Medium"), 1)
+    return {(p["x"] + i, p["y"] + j) for i in range(n) for j in range(n)}
+
+
+def piece_centre(p):
+    n = SIZE_SQUARES.get(p.get("size", "Medium"), 1)
+    return p["x"] + n / 2, p["y"] + n / 2
+
+
+def size_of_creature(creature: dict) -> str:
+    s = (creature or {}).get("size", "Medium") or "Medium"
+    return next((z for z in SIZES if s.startswith(z)), "Medium")
+
+
+def pieces_in(m, cells, fid) -> list:
+    return [p for p in m["pieces"] if p.get("floor") == fid and piece_cells(p) & cells]
+
+
+def free_spot(m, fid, x, y, size="Medium"):
+    """The nearest place to (x, y) where a piece of that size fits without
+    covering another."""
+    taken = set()
+    for p in m["pieces"]:
+        if p.get("floor") == fid:
+            taken |= piece_cells(p)
+    n = SIZE_SQUARES.get(size, 1)
+    for r in range(0, max(m["w"], m["h"])):
+        for dx in range(-r, r + 1):
+            for dy in range(-r, r + 1):
+                if max(abs(dx), abs(dy)) != r:
+                    continue
+                px, py = x + dx, y + dy
+                if 0 <= px <= m["w"] - n and 0 <= py <= m["h"] - n:
+                    cells = {(px + i, py + j) for i in range(n) for j in range(n)}
+                    if not cells & taken:
+                        return px, py
+    return x, y
+
+
+def distance_ft(ax, ay, bx, by) -> int:
+    """Squares moved, diagonals counting as one (the Player's Handbook's
+    grid rule), in feet."""
+    return int(max(abs(bx - ax), abs(by - ay)) * SQUARE_FT)
+
+
+# ── stairs ──────────────────────────────────────────────────────────────────
+
+DIRS = ((0, -1), (1, 0), (0, 1), (-1, 0))         # the way up: north, east, south, west
+DIR_NAMES = ("north", "east", "south", "west")
+
+
+def new_stairs(fid, x, y, w, h, d, kind="stairs", to=None) -> dict:
+    return {"id": new_id(), "floor": fid, "x": x, "y": y, "w": max(1, w), "h": max(1, h),
+            "dir": d % 4, "kind": kind, "to": to}
+
+
+def stairs_on(m, fid) -> list:
+    """Stairs that start on this floor or arrive at it."""
+    return [s for s in m["stairs"] if s.get("floor") == fid or s.get("to") == fid]
+
+
+# ── copying and moving ──────────────────────────────────────────────────────
+
+def region_contents(m, fid, rect) -> dict:
+    """The ground and edges inside a rectangle (x0, y0, x1, y1 in squares),
+    relative to its corner."""
+    x0, y0, x1, y1 = rect
+    cells = {f"{x - x0},{y - y0}": t for k, t in m["cells"][fid].items()
+             for x, y in [map(int, k.split(","))] if x0 <= x < x1 and y0 <= y < y1}
+    edges = {}
+    for k, kind in m["edges"][fid].items():
+        (ax, ay), (bx, by) = edge_points(k)
+        if x0 <= min(ax, bx) and max(ax, bx) <= x1 and y0 <= min(ay, by) and max(ay, by) <= y1:
+            x, y, o = parse_ekey(k)
+            edges[ekey(x - x0, y - y0, o)] = kind
+    lines = [{**clone(ln), "pts": [[px - x0, py - y0] for px, py in ln["pts"]]}
+             for ln in m.get("lines", {}).get(fid, []) if _line_in(ln, rect)]
+    return {"cells": cells, "edges": edges, "lines": lines, "w": x1 - x0, "h": y1 - y0}
+
+
+def _line_in(ln, rect):
+    x0, y0, x1, y1 = rect
+    return all(x0 <= px <= x1 and y0 <= py <= y1 for px, py in ln["pts"])
+
+
+def clear_region(m, fid, rect):
+    x0, y0, x1, y1 = rect
+    for k in list(m["cells"][fid]):
+        x, y = map(int, k.split(","))
+        if x0 <= x < x1 and y0 <= y < y1:
+            del m["cells"][fid][k]
+    for k in list(m["edges"][fid]):
+        (ax, ay), (bx, by) = edge_points(k)
+        if x0 <= min(ax, bx) and max(ax, bx) <= x1 and y0 <= min(ay, by) and max(ay, by) <= y1:
+            del m["edges"][fid][k]
+    if fid in m.get("lines", {}):
+        m["lines"][fid] = [ln for ln in m["lines"][fid] if not _line_in(ln, rect)]
+
+
+def paste_region(m, fid, region, x, y):
+    for k, t in region["cells"].items():
+        cx, cy = map(int, k.split(","))
+        if 0 <= cx + x < m["w"] and 0 <= cy + y < m["h"]:
+            m["cells"][fid][f"{cx + x},{cy + y}"] = t
+    for k, kind in region["edges"].items():
+        ex, ey, o = parse_ekey(k)
+        m["edges"][fid][ekey(ex + x, ey + y, o)] = kind
+    for ln in region.get("lines", []):
+        m.setdefault("lines", {}).setdefault(fid, []).append(
+            {**clone(ln), "id": new_id(), "pts": [[px + x, py + y] for px, py in ln["pts"]]})
+
+
+def clone(obj):
+    return copy.deepcopy(obj)

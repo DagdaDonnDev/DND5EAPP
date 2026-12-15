@@ -66,6 +66,15 @@ SHORTCUTS = [
     ("Ctrl+1 … Ctrl+9", "Jump to that tab"),
     ("Ctrl+K", "Search everywhere: any spell, action, item, feature, creature or page"),
     ("Ctrl+F", "The search box of the tab you're on, or the start screen's"),
+    ("Ctrl+Right / Ctrl+Left", "DM screen: next turn / back a turn"),
+    ("Ctrl+M", "DM screen: add monsters from the Bestiary"),
+    ("Ctrl+I", "DM screen: import a player's character"),
+    ("V B F W T G K O S A L H E", "DM screen map: Select, Room, Ground, Wall, Trace, Tree, Block, Door, "
+                                  "Stairs, Spell area, Light, Fog, Erase"),
+    ("Ctrl+C / V / X / D", "DM screen map: copy, paste, cut, duplicate (Ctrl+Z / Ctrl+Y undo, redo)"),
+    ("Right-drag / middle-drag", "DM screen map: move the view / turn it"),
+    ("Ctrl+Enter", "DM screen map: show the players what your map shows"),
+    ("Alt+click", "DM screen map: ping a spot on both maps"),
     ("Ctrl+,", "Settings"),
     ("Ctrl+Q", "Quit"),
 ]
@@ -74,6 +83,7 @@ class StartMenu(QWidget):
     new_char  = Signal()
     load_char = Signal(str)
     import_pdf = Signal()
+    dm_screen = Signal(str)            # a campaign folder's DM screen
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -129,6 +139,11 @@ class StartMenu(QWidget):
         head = QHBoxLayout(); head.setContentsMargins(0, 0, 0, 0); head.setSpacing(12)
         head.addWidget(_lbl("Saved Characters", GOLD, FS_HEAD, bold=True))
         head.addStretch(1)
+        # with no folders in use, the one DM screen (for all the characters)
+        # is here; with folders, each folder's heading has its own
+        self._dm_btn = self._dm_button("Uncategorized", 34)
+        self._dm_btn.setText(" DM screen")
+        head.addWidget(self._dm_btn)
         self._saved_search = QLineEdit()
         self._saved_search.setPlaceholderText("Search characters…")
         self._saved_search.setClearButtonEnabled(True)
@@ -189,6 +204,15 @@ class StartMenu(QWidget):
             _icons.set_button_icon(self._new_btn, "combat", 20, color=on_fill(fill))
             self._new_btn.setFixedSize(280 if primary else 250, 54)
 
+    def _dm_button(self, folder, height=24):
+        b = _btn("", GOLD, variant="ghost", height=height, radius=6, border_alpha=0x55,
+                 text_color=GOLD2, font_size=FS_SMALL)
+        _icons.set_button_icon(b, "combat", 14)
+        b.setToolTip(f"DM screen for {folder}: the party, initiative, encounters and notes")
+        b.setAccessibleName(f"DM screen for {folder}")
+        b.clicked.connect(lambda _c=False, f=folder: self.dm_screen.emit(f))
+        return b
+
     def _rebuild_saved_list(self):
         """(Re)builds the list under "Saved Characters" from scratch, the
         newest first, grouped into campaign/folder sections once any
@@ -209,6 +233,7 @@ class StartMenu(QWidget):
             self._saved_search.clear()
 
         if not saved:
+            self._dm_btn.setVisible(False)
             # empty state: a quiet card near the top, centred
             empty = QFrame()
             empty.setStyleSheet(f"QFrame{{background:{SURF};border:1px dashed {BORDER2};border-radius:12px;}}"
@@ -229,6 +254,7 @@ class StartMenu(QWidget):
         ordered_folders = named_folders + ([""] if "" in groups else [])
         # No folder in use: a plain list, with no "Uncategorized" heading over it
         self._flat = not named_folders
+        self._dm_btn.setVisible(self._flat)
 
         scroll = QScrollArea(); scroll.setWidgetResizable(True)
         inner = QWidget(); inner.setStyleSheet(f"background:{BG};")
@@ -250,6 +276,10 @@ class StartMenu(QWidget):
                 header_row.addWidget(chevron)
                 header_row.addWidget(header_btn, 1)
                 head_widgets = [chevron, header_btn]
+                dm_btn = self._dm_button(folder or "Uncategorized")
+                dm_btn.setText(" DM screen")
+                header_row.addWidget(dm_btn)
+                head_widgets.append(dm_btn)
                 # "Uncategorized" (folder == "") isn't a real campaign -- just
                 # the default bucket for characters with no folder set -- so
                 # it can't be renamed or deleted the way a named folder can.
@@ -984,6 +1014,7 @@ class CharacterCreatorApp(QMainWindow):
         self._start.new_char.connect(self._go_wizard)
         self._start.load_char.connect(self._go_sheet_from_path)
         self._start.import_pdf.connect(self._import_pdf_dialog)
+        self._start.dm_screen.connect(self._open_dm_screen)
         self._stack.addWidget(self._start)
 
         self._build_menu()
@@ -1314,6 +1345,7 @@ class CharacterCreatorApp(QMainWindow):
             self._start.new_char.connect(self._go_wizard)
             self._start.load_char.connect(self._go_sheet_from_path)
             self._start.import_pdf.connect(self._import_pdf_dialog)
+            self._start.dm_screen.connect(self._open_dm_screen)
             self._stack.insertWidget(0, self._start)
             if was_current_start:
                 self._stack.setCurrentWidget(self._start)
@@ -1613,6 +1645,7 @@ class CharacterCreatorApp(QMainWindow):
         self._start.new_char.connect(self._go_wizard)
         self._start.load_char.connect(self._go_sheet_from_path)
         self._start.import_pdf.connect(self._import_pdf_dialog)
+        self._start.dm_screen.connect(self._open_dm_screen)
         self._stack.insertWidget(0, self._start)
         self._stack.setCurrentIndex(0)
 
@@ -1712,6 +1745,24 @@ class CharacterCreatorApp(QMainWindow):
         sheet = getattr(self, "_sheet", None)
         if sheet is not None and self._stack.currentWidget() is sheet:
             sheet._tabs.setCurrentWidget(sheet._creatures_tab_page)
+
+    def _open_dm_screen(self, campaign: str):
+        """A campaign's DM screen (ui_desktop/dm_screen.py): one window per
+        campaign, raised if it's already open."""
+        from dnd_app.ui_desktop.dm_screen import DmScreen
+        screens = self.__dict__.setdefault("_dm_screens", {})
+        win = screens.get(campaign)
+        if win is not None and not win.isHidden():
+            win.raise_(); win.activateWindow()
+            return win
+        if win is not None:
+            win.setParent(None); win.deleteLater()
+        win = DmScreen(campaign, self)
+        screens[campaign] = win
+        geo = self.geometry()
+        win.move(geo.left() + 40, geo.top() + 40)
+        win.show()
+        return win
 
     def _open_bestiary(self, name: str = ""):
         """Ctrl+B: the Bestiary window, every creature to find and read. One

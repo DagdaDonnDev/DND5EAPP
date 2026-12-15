@@ -348,13 +348,13 @@ QGroupBox::title {{
 }}
 
 /* ── Input Fields ──────────────────────────────────────────────────────────── */
-QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QComboBox, QListWidget {{
+QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QComboBox, QListWidget {{
     background: {b}; border: 2px solid {bo};
     border-radius: 6px; color: {tx}; padding: 6px 10px;
     font-size: {px(15)}px; selection-background-color: {ind};
     min-height: 32px;
 }}
-QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QTextEdit:focus, QPlainTextEdit:focus {{
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QTextEdit:focus, QPlainTextEdit:focus {{
     border: 2px solid {ind}; background: {s};
 }}
 /* "-  value  +": down button on the left, up on the right, full height */
