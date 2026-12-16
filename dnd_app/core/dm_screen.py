@@ -53,6 +53,24 @@ def dm_dir() -> str:
     return path
 
 
+def remember_last(campaign: str):
+    """The campaign whose DM screen was opened last (the start screen's
+    Run a game button opens it again)."""
+    try:
+        with open(os.path.join(dm_dir(), "last.txt"), "w", encoding="utf-8") as f:
+            f.write(campaign or "")
+    except OSError:
+        pass
+
+
+def last_campaign() -> str | None:
+    try:
+        with open(os.path.join(dm_dir(), "last.txt"), encoding="utf-8") as f:
+            return f.read().strip() or UNCATEGORIZED
+    except OSError:
+        return None
+
+
 def _safe(name: str) -> str:
     s = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name or UNCATEGORIZED).strip(" .")
     return s or UNCATEGORIZED

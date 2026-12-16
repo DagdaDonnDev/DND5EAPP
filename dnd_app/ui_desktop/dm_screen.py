@@ -144,6 +144,7 @@ class DmScreen(QWidget):
         from dnd_app.ui_desktop.style.theme import sync_globals as _sg; _sg(globals())
         self.campaign = campaign
         self.state = dm.load_state(campaign)
+        dm.remember_last(campaign)
         self._party = []            # [(key, filepath, char, stats)]
         self.setObjectName("dmScreen")
         self.setWindowTitle(f"DM screen: {campaign}")
@@ -165,8 +166,6 @@ class DmScreen(QWidget):
         self._sub = _h("", TEXT2, FS_SMALL, wrap=False)
         bl.addWidget(self._sub, 0, Qt.AlignBottom)
         bl.addStretch(1)
-        self._bar_slot = QHBoxLayout(); self._bar_slot.setSpacing(0)     # the map's switch, on the Map tab
-        bl.addLayout(self._bar_slot)
         reload_btn = _btn("Reload party", TEAL, variant="chip", height=40, min_height0=True, font_size=FS_BODY)
         reload_btn.setObjectName("dmReload")
         _icons.set_button_icon(reload_btn, "refresh", 18)
@@ -227,33 +226,25 @@ class DmScreen(QWidget):
         self._pages.addTab(self._map_holder, "Map")
         _icons.set_tab_icon(self._pages, self._map_holder, "home")
 
-        # ── Notes ─────────────────────────────────────────────────────────
-        notes_page = QWidget()
-        nl = QVBoxLayout(notes_page); nl.setContentsMargins(16, 16, 16, 16); nl.setSpacing(10)
-        top = QHBoxLayout(); top.setSpacing(8)
-        top.addWidget(_icons.icon_header("notes", _h("CAMPAIGN NOTES", TEAL2, FS_SMALL, True, wrap=False)))
-        top.addStretch(1)
-        self._session_lbl = _h("", TEXT2, FS_BODY, wrap=False)
-        top.addWidget(self._session_lbl)
-        for txt, d, tip in (("−", -1, "Back a session"), ("+", 1, "Next session")):
-            sb = _btn(txt, SURF2, variant="neutral", width=32, height=32, min_height0=True)
-            sb.setToolTip(tip)
-            sb.clicked.connect(lambda _c=False, d=d: self._bump_session(d))
-            top.addWidget(sb)
-        nl.addLayout(top)
-        nl.addWidget(_h("Only you see these. Saved as you type.", TEXT2, FS_SMALL))
-        self._notes = QPlainTextEdit()
-        self._notes.setObjectName("dmNotes")
-        self._notes.setPlaceholderText("Plot threads, names, what the party owes whom…")
-        self._notes.setStyleSheet(f"QPlainTextEdit{{background:{SURF};border:1px solid {BORDER};border-radius:10px;"
-                                  f"color:{TEXT};font-size:{FS_BODY}px;padding:10px;}}")
-        self._notes.setPlainText(self.state.get("notes", ""))
-        self._notes_timer = QTimer(self); self._notes_timer.setSingleShot(True); self._notes_timer.setInterval(600)
-        self._notes_timer.timeout.connect(self._save_notes)
-        self._notes.textChanged.connect(self._notes_timer.start)
-        nl.addWidget(self._notes, 1)
+        # ── Notes: sections, the notes in one, the note open ─────────────
+        from dnd_app.ui_desktop.dm_notes import NotesPage
+        notes_page = self.notes = NotesPage(self)
         self._pages.addTab(notes_page, "Notes")
         _icons.set_tab_icon(self._pages, notes_page, "notes")
+        # ── Tools: things to roll up, and to work out (built when first looked at)
+        self._tools_holder = QWidget(); QVBoxLayout(self._tools_holder).setContentsMargins(0, 0, 0, 0)
+        self._pages.addTab(self._tools_holder, "Tools")
+        _icons.set_tab_icon(self._pages, self._tools_holder, "toolkit")
+        self.tools = None
+        # ── the browsers: a tab each, built the first time they're looked at
+        from dnd_app.ui_desktop.dm_browse import CONFIG
+        self._browsers = {}
+        self._browse_tabs = {}
+        for kind, cfg in CONFIG.items():
+            holder = QWidget(); QVBoxLayout(holder).setContentsMargins(0, 0, 0, 0)
+            self._pages.addTab(holder, cfg["title"])
+            _icons.set_tab_icon(self._pages, holder, cfg["icon"])
+            self._browse_tabs[self._pages.indexOf(holder)] = (kind, holder)
         self._pages.currentChanged.connect(self._page_changed)
 
         for keys, fn in (("Ctrl+Right", self._next), ("Ctrl+Left", self._prev),
@@ -273,9 +264,75 @@ class DmScreen(QWidget):
             from dnd_app.ui_desktop.dm_map import MapPage
             self._map_page = MapPage(self)
             self._map_holder.layout().addWidget(self._map_page)
-            self._bar_slot.addWidget(self._map_page.map_switch)
-        if self._map_page is not None:
-            self._map_page.map_switch.setVisible(i == 1)
+        if i in self._browse_tabs:
+            self.browser(self._browse_tabs[i][0])
+        if self._pages.widget(i) is self._tools_holder and self.tools is None:
+            from dnd_app.ui_desktop.dm_tools import ToolsPage
+            self.tools = ToolsPage(self)
+            self._tools_holder.layout().addWidget(self.tools)
+
+    # ── the browsers, and what they do ─────────────────────────────────────
+    def browser(self, kind):
+        """A browser's page, made the first time it's wanted."""
+        if kind not in self._browsers:
+            from dnd_app.ui_desktop.dm_browse import BrowserPage
+            holder = next(h for k, h in self._browse_tabs.values() if k == kind)
+            self._browsers[kind] = BrowserPage(self, kind)
+            holder.layout().addWidget(self._browsers[kind])
+        return self._browsers[kind]
+
+    def browse(self, kind, name):
+        """A browser's tab, open on one (a note's link to it)."""
+        i = next(i for i, (k, _h) in self._browse_tabs.items() if k == kind)
+        self._show_page(i)
+        self.browser(kind).show_named(name)
+
+    def area_for(self, spell):
+        """(preset name or None, shape, size ft) to put a spell on the map, or None."""
+        from dnd_app.core import dm_browse as B
+        from dnd_app.core import dm_map as M
+        pre = next((p for p in M.AREA_PRESETS if p[0] == spell["name"]), None)
+        if pre:
+            return pre[0], pre[1], pre[2]
+        got = B.spell_area(spell)
+        return (None, *got) if got and got[0] in M.SHAPES else None
+
+    def cast_on_map(self, spell):
+        """The Map tab, its Spell area tool ready with the spell."""
+        area = self.area_for(spell)
+        if not area:
+            return
+        from dnd_app.core import dm_map as M
+        self._show_page(1)
+        pg = self._map_page
+        pg.pick_tool("area")
+        name, shape, size = area
+        pg._preset.setCurrentIndex(max(0, pg._preset.findData(name if name else "")))
+        pg._shape.setCurrentIndex(M.SHAPES.index(shape)); pg._size.setValue(size)
+        pg._area_name = None if name else spell["name"]
+
+    def add_to_fight(self, name):
+        """Monsters into the turn order (Monsters' Add to the fight)."""
+        from dnd_app.ui_desktop.popups import Ask
+        n, ok = Ask.getInt(self, f"Add {name}", "How many?", 1, 1, 30)
+        if not ok:
+            return None
+        new = dm.add_monsters(self.state, name, n)
+        self._save(); self.refresh()
+        return new
+
+    def open_note(self, nid):
+        self._show_page(2)
+        self.notes.open_note(nid)
+
+    def link_in_note(self, nid, sid, kind, name):
+        """A link to a spell, monster, item, feat or rule, in a note (a new one in a section)."""
+        from dnd_app.core import dm_notes as N
+        self.notes.save()
+        n = N.note(self.state, nid) if nid else N.new_note(self.state, sid, name)
+        N.add_link(n, kind, name, name)
+        self._save()
+        self.open_note(n["id"])
 
     def _save(self):
         try:
@@ -284,13 +341,15 @@ class DmScreen(QWidget):
             from dnd_app.ui_desktop.popups import Tell
             Tell.warning(self, "Couldn't save the DM screen", str(e))
 
-    def _save_notes(self):
-        self.state["notes"] = self._notes.toPlainText()
-        self._save()
+    def open_map(self, map_id):
+        """The Map tab, showing a map (a note's link to it)."""
+        self._show_page(1)
+        i = next((k for k, m in enumerate(self.state.get("maps", [])) if m["id"] == map_id), None)
+        if i is not None and self._map_page is not None:
+            self._map_page._pick_map(i)
 
     def closeEvent(self, e):
-        if self._notes_timer.isActive():
-            self._notes_timer.stop(); self._save_notes()
+        self.notes.save()
         if self._map_page is not None:
             self._map_page.players.close()      # the players' window goes too
         super().closeEvent(e)
@@ -302,7 +361,7 @@ class DmScreen(QWidget):
     def _update_sub(self):
         n = len(self._party)
         self._sub.setText(f"{n} player{'s' if n != 1 else ''} · Session {self.state.get('session', 1)}")
-        self._session_lbl.setText(f"Session {self.state.get('session', 1)}")
+        self.notes.session_changed()
 
     # ── the party ─────────────────────────────────────────────────────────
     def reload_party(self):

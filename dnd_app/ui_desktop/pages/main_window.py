@@ -130,6 +130,26 @@ class StartMenu(QWidget):
         pdf_btn.setToolTip("Bring in a character typed into the official 5e character sheet PDF")
         pdf_btn.clicked.connect(self.import_pdf)
         btn_row.addWidget(pdf_btn)
+        # the DM's way in: the campaign run last, or pick one
+        run = QHBoxLayout(); run.setSpacing(0)
+        self._run_btn = _btn("Run a game: DM screen", GOLD, variant="cta", height=54, font_size=FS_BODY,
+                             text_color=GOLD2, hover_text=on_fill(GOLD))
+        self._run_btn.setObjectName("startRunGame")
+        _icons.set_button_icon(self._run_btn, "screen", 20)
+        self._run_btn.setMinimumWidth(240)
+        self._run_btn.clicked.connect(self._run_game)
+        self._run_more = _btn("", GOLD, variant="cta", height=54, width=40, font_size=FS_BODY,
+                              text_color=GOLD2, hover_text=on_fill(GOLD))
+        _icons.set_button_icon(self._run_more, "chevron_down", 18)
+        self._run_more.setObjectName("startRunPick")
+        self._run_more.setToolTip("Pick the campaign"); self._run_more.setAccessibleName("Pick the campaign to run")
+        self._run_more.clicked.connect(lambda: self._run_menu(self._run_more))
+        self._run_btn.setStyleSheet(self._run_btn.styleSheet() + "QPushButton{border-top-right-radius:0;"
+                                                                 "border-bottom-right-radius:0;}")
+        self._run_more.setStyleSheet(self._run_more.styleSheet() + "QPushButton{border-top-left-radius:0;"
+                                                                   "border-bottom-left-radius:0;border-left-width:0;}")
+        run.addWidget(self._run_btn); run.addWidget(self._run_more)
+        btn_row.addLayout(run)
         hl.addLayout(btn_row)
         root.addWidget(hero, 1)
 
@@ -143,8 +163,7 @@ class StartMenu(QWidget):
         head.addStretch(1)
         # with no folders in use, the one DM screen (for all the characters)
         # is here; with folders, each folder's heading has its own
-        self._dm_btn = self._dm_button("Uncategorized", 34)
-        self._dm_btn.setText(" DM screen")
+        self._dm_btn = self._dm_button("Uncategorized")
         head.addWidget(self._dm_btn)
         self._saved_search = QLineEdit()
         self._saved_search.setPlaceholderText("Search characters…")
@@ -206,10 +225,47 @@ class StartMenu(QWidget):
             _icons.set_button_icon(self._new_btn, "combat", 20, color=on_fill(fill))
             self._new_btn.setFixedSize(280 if primary else 250, 54)
 
-    def _dm_button(self, folder, height=24):
-        b = _btn("", GOLD, variant="ghost", height=height, radius=6, border_alpha=0x55,
-                 text_color=GOLD2, font_size=FS_SMALL)
-        _icons.set_button_icon(b, "combat", 14)
+    def _campaigns(self):
+        """[(campaign, how many characters)]: the folders in use, then Uncategorized."""
+        groups = {}
+        for e in list_saved_characters():
+            if e.get("filepath") and os.path.exists(e["filepath"]):
+                f = e.get("folder", "") or ""
+                groups[f] = groups.get(f, 0) + 1
+        return [(f or "Uncategorized", groups[f]) for f in sorted(x for x in groups if x)] + \
+               ([("Uncategorized", groups[""])] if "" in groups else [])
+
+    def _run_game(self):
+        """Run a game: the campaign whose DM screen was opened last, else pick one."""
+        from dnd_app.core import dm_screen as dm
+        last = dm.last_campaign()
+        names = [c for c, _n in self._campaigns()]
+        if last and (last in names or not names):
+            self.dm_screen.emit(last)
+        elif len(names) == 1:
+            self.dm_screen.emit(names[0])
+        else:
+            self._run_menu(self._run_btn)
+
+    def _run_menu(self, anchor):
+        from PySide6.QtWidgets import QMenu
+        from dnd_app.core import dm_screen as dm
+        menu = QMenu(self)
+        menu.addSection("Which campaign")
+        last = dm.last_campaign()
+        camps = self._campaigns() or [("Uncategorized", 0)]
+        for name, n in camps:
+            a = menu.addAction(_icons.icon("folder", 16), f"{name}   ({n})" if n else name)
+            if name == last:
+                f = a.font(); f.setBold(True); a.setFont(f)
+            a.triggered.connect(lambda _c=False, c=name: self.dm_screen.emit(c))
+        menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+
+    def _dm_button(self, folder, height=32):
+        b = _btn(" DM screen", GOLD, variant="cta", height=height, font_size=FS_SMALL,
+                 text_color=GOLD2, hover_text=on_fill(GOLD), min_height0=True)
+        b.setFixedHeight(height)
+        _icons.set_button_icon(b, "screen", 16)
         b.setToolTip(f"DM screen for {folder}: the party, initiative, encounters and notes")
         b.setAccessibleName(f"DM screen for {folder}")
         b.clicked.connect(lambda _c=False, f=folder: self.dm_screen.emit(f))
@@ -273,15 +329,14 @@ class StartMenu(QWidget):
                     f"QPushButton:hover{{color:{GOLD};}}"
                 )
                 header_btn.clicked.connect(lambda checked, f=folder: self._toggle_folder(f))
-                header_row = QHBoxLayout(); header_row.setSpacing(4)
+                header_row = QHBoxLayout(); header_row.setSpacing(8)
                 chevron = _icons.icon_label("chevron_down", 14)
                 header_row.addWidget(chevron)
-                header_row.addWidget(header_btn, 1)
-                head_widgets = [chevron, header_btn]
+                # the DM screen first, then the campaign's name
                 dm_btn = self._dm_button(folder or "Uncategorized")
-                dm_btn.setText(" DM screen")
                 header_row.addWidget(dm_btn)
-                head_widgets.append(dm_btn)
+                header_row.addWidget(header_btn, 1)
+                head_widgets = [chevron, dm_btn, header_btn]
                 # "Uncategorized" (folder == "") isn't a real campaign -- just
                 # the default bucket for characters with no folder set -- so
                 # it can't be renamed or deleted the way a named folder can.
