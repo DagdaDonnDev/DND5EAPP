@@ -14,6 +14,8 @@ trees block sight (core/dm_vision.py).
 The DM moves the players' camera there: drag with the right button to
 move it, with the middle button to turn it, the wheel to zoom. A click
 there, or an Alt+click on the DM's map, puts down a ping both can see.
+In 3D ("Their map in 3D" on the DM's Players' window menu) the camera
+follows the DM's 3D camera each time the view is sent.
 """
 import math
 import time
@@ -60,6 +62,9 @@ class Snapshot:
         self.m.pop("fog", None)
         # the areas the DM hasn't hidden; the lights aren't drawn for them
         self.m["areas"] = [a for a in self.m["areas"] if not a.get("hidden")]
+        # only the marks the DM shares; the twinkles all show
+        self.m["marks"] = [mk for mk in self.m.get("marks", []) if mk.get("who") == "all"]
+        self.twinkles = any(tw.get("floor") == fid for tw in self.m.get("twinkles", []))
         self.records = {}
         self.entries = {}
         self.shown = set()
@@ -186,11 +191,17 @@ class ViewCanvas(QWidget):
         if not self._fitted and self.width() > 100 and self.link.snap is not None:
             self._fitted = True
             self.fit()
+        v = getattr(self.window(), "view3d", None)
+        if v is not None:
+            v.setGeometry(self.rect())
 
     def paintEvent(self, _e):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor(BACK))
         snap = self.link.snap
+        if snap is not None and self.link.three_d and getattr(self.window(), "view3d", None) is not None:
+            p.end()
+            return
         if snap is None:
             f = QFont(); f.setPixelSize(22); f.setBold(True); p.setFont(f)
             p.setPen(QColor(INK2))
@@ -204,7 +215,9 @@ class ViewCanvas(QWidget):
                "char": self.link.page.screen._char, "stats": self.link.page.screen._stats,
                "sel": frozenset(), "turn": snap.turn, "ghost": False,
                "show_piece": lambda pc: pc["id"] in snap.shown,
-               "fog": lambda pp, view: paint_fog(pp, view, snap.m, snap.seen, snap.known, snap.fog_on)}
+               "fog": lambda pp, view: paint_fog(pp, view, snap.m, snap.seen, snap.known, snap.fog_on),
+               "marks": "shared", "phase": time.monotonic(),
+               "dark_fill": None if snap.fog_on else (235, 150)}
         self.board.paint(p, self, ctx)
         paint_pings(p, self, self.link.pings, snap.map_id, snap.fid)
         p.end()
@@ -325,6 +338,7 @@ class PlayersWindow(QWidget):
         lay.addWidget(top)
         self.canvas = ViewCanvas(link, self)
         lay.addWidget(self.canvas, 1)
+        self.view3d = None
         QShortcut(QKeySequence("F11"), self, self.toggle_full)
         QShortcut(QKeySequence("Escape"), self, lambda: self.isFullScreen() and self.showNormal())
         self.resize(1280, 760)
@@ -368,6 +382,65 @@ class PlayersWindow(QWidget):
             self.canvas._fitted = True
             QTimer.singleShot(0, self.canvas.fit)
         self.canvas.update()
+        if self.link.three_d:
+            self.set_3d(True)
+
+    def lost_3d(self):
+        """3D stopped working here (map_3d): their map goes back to 2D."""
+        self.link.three_d = False
+        self.set_3d(False)
+        if self.view3d is not None:
+            self.view3d.deleteLater()
+            self.view3d = None
+
+    def set_3d(self, on):
+        """Their map in 3D (or back to 2D)."""
+        from dnd_app.ui_desktop import map_3d
+        if on and self.view3d is None:
+            self.view3d = map_3d.make_view(self, self.canvas)
+            if self.view3d is None:
+                self.link.three_d = False
+                on = False
+            else:
+                self.view3d.set_back(BACK)
+                self.view3d.setGeometry(self.canvas.rect())
+        if self.view3d is not None:
+            self.view3d.setVisible(bool(on))
+            if on:
+                self.view3d.refresh()
+        self.canvas.update()
+
+    # what the 3D view shows: the snapshot, as the 2D view does
+    def scene_3d(self):
+        from dnd_app.core import dm_mesh as D
+        snap = self.link.snap
+        if snap is None:
+            return None
+        board = self.canvas.board
+        m = snap.m
+        sc = D.build(m, snap.fid, area_cells=lambda a: board.area_cells(m, a), seen=snap.seen,
+                     known=snap.known, shown=snap.shown, dm=False, turn=snap.turn,
+                     record=lambda pc: snap.records.get(pc["id"], (None, 0, "?")), entry=snap.entries.get,
+                     stats=self.link.page.screen._stats, darkness=board.dark_cells(m, snap.fid))
+        sc["map_id"] = snap.map_id
+        sc["floor_y"] = D.floor_y(m, snap.fid)
+        img = sc.get("picture")
+        if img:
+            pix = board.image(img.get("file"))
+            if pix is not None:
+                q = pix.toImage()
+                if max(q.width(), q.height()) > 2048:
+                    q = q.scaled(2048, 2048, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                w = img.get("w", m["w"])
+                sc["picture_image"] = q
+                sc["picture_key"] = img.get("file")
+                sc["picture_rect"] = (img.get("x", 0), img.get("y", 0), w, w * q.height() / max(1, q.width()))
+        return sc
+
+    def portrait_image(self, key):
+        from dnd_app.ui_desktop.map_3d import portrait_disc
+        char = self.link.page.screen._char(key) or {"name": key}
+        return portrait_disc(char, self.canvas.board.picture(char))
 
     def closeEvent(self, e):
         self.link.window_closed()
@@ -389,6 +462,7 @@ class PlayersLink:
         self.eyes = None             # a character's key, or None for the whole party
         self.follow = False          # the camera goes to whoever's turn it is
         self.preview = False         # the players' fog over the DM's map
+        self.three_d = False         # their map in 3D
         self.pings = []
         self._live_timer = QTimer(); self._live_timer.setSingleShot(True); self._live_timer.setInterval(250)
         self._live_timer.timeout.connect(self.publish)
@@ -396,6 +470,9 @@ class PlayersLink:
         self._ping_timer.timeout.connect(self._tick)
         self._turn_key = None
         self._shown_print = None
+        # the twinkles on their map glint
+        self._twinkle_timer = QTimer(); self._twinkle_timer.setInterval(60)
+        self._twinkle_timer.timeout.connect(self._twinkle)
 
     def is_open(self):
         return self.window is not None and self.window.isVisible()
@@ -406,6 +483,8 @@ class PlayersLink:
         if self.snap is None:
             self.publish()
         self.window.open()
+        if self.snap is not None and self.snap.twinkles:
+            self._twinkle_timer.start()
         self.page.players_state()
 
     def close(self):
@@ -427,6 +506,8 @@ class PlayersLink:
             self.window.show_snapshot(self.snap, refit=first)
             if self.follow:
                 self._follow()
+        if self.snap.twinkles:
+            self._twinkle_timer.start()
         self.page.players_state()
         self.page.canvas.update()
 
@@ -436,6 +517,7 @@ class PlayersLink:
         import json
         st = self.page.screen.state
         m = {k: v for k, v in self.page.map().items() if k != "fog"}
+        m["marks"] = [mk for mk in m.get("marks", []) if mk.get("who") == "all"]     # (the DM's own: not theirs)
         order = [{k: v for k, v in e.items() if k != "init"} for e in st["init"]["order"]]
         return json.dumps([m, self.page.fid(), st.get("party"), order, self.eyes], sort_keys=True, default=str)
 
@@ -473,18 +555,43 @@ class PlayersLink:
         pc = next((p for p in snap.m["pieces"] if p.get("pc") == snap.turn[1] and p.get("floor") == snap.fid), None)
         if pc is not None:
             self.window.canvas.centre_on(*M.piece_centre(pc))
+            if self.three_d and self.window.view3d is not None:
+                from PySide6.QtGui import QVector3D
+                x, y = M.piece_centre(pc)
+                self.window.view3d.rootObject().setProperty("target", QVector3D(x, 0, y))
+
+    def set_3d(self, on):
+        self.three_d = bool(on)
+        if self.window is not None:
+            self.window.set_3d(self.three_d)
 
     def send_view(self):
-        if self.window is not None:
+        if self.window is None:
+            return
+        mine, theirs = self.page.view3d if self.page.in_3d() else None, self.window.view3d
+        if self.three_d and mine is not None and theirs is not None:
+            a, b = mine.rootObject(), theirs.rootObject()
+            for k in ("yaw", "pitch", "dist", "target"):
+                b.setProperty(k, a.property(k))
+        else:
             self.window.canvas.copy_view(self.page.canvas)
 
     def fit_view(self):
         if self.window is not None:
-            self.window.canvas.fit()
+            if self.three_d and self.window.view3d is not None:
+                self.window.view3d.fit()
+            else:
+                self.window.canvas.fit()
 
     def ping(self, map_id, fid, x, y):
         self.pings.append((map_id, fid, x, y, time.monotonic()))
         self._ping_timer.start()
+
+    def _twinkle(self):
+        if self.is_open() and self.snap is not None and self.snap.twinkles:
+            self.window.canvas.update()
+        else:
+            self._twinkle_timer.stop()
 
     def _tick(self):
         now = time.monotonic()

@@ -240,7 +240,7 @@ def _btn(label, color=None, *, variant="cta", height=_DEFAULT_H, width=None,
         hov_a = hover_bg_alpha if hover_bg_alpha is not None else 0x33
         btn.setStyleSheet(
             f"QPushButton{{background:transparent;border:1px solid {border};"
-            f"border-radius:{radius}px;{fs or f'font-size:{FS_SMALL}px;'}padding:{pad};min-height:0px;}}"
+            f"border-radius:{radius}px;{fs or f'font-size:{FS_SMALL}px;'}padding:{pad};{mh or 'min-height:0px;'}}}"
             f"QPushButton:hover{{background:{qa(color,hov_a)};border-color:{color};}}")
     else:
         raise ValueError(f"_btn: unknown variant {variant!r}")

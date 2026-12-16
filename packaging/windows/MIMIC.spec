@@ -42,15 +42,18 @@ pyside6_datas, pyside6_binaries, pyside6_hiddenimports = collect_all('PySide6')
 # That mismatch is why excluding e.g. 'PySide6.QtWebEngineCore' as a module
 # had zero effect on bundle size: its 194 MB shared library (libQt6WebEngine
 # Core.so, or Qt6WebEngineCore.dll on Windows) was still being collected as a
-# raw data/binary file regardless. This app is plain QtWidgets — no embedded
-# browser, no QML/Quick, no bundled dev tools — so everything below is dead
+# raw data/binary file regardless. This app is QtWidgets — no embedded
+# browser, no bundled dev tools, and of the QML/Quick stack only what the DM
+# screen's 3D map needs (see _KEEP_3D below) — so everything below is dead
 # weight that does nothing but slow down onefile's per-launch self-extraction.
 _DEAD_WEIGHT_MARKERS = [
     # Chromium-based embedded browser engine (~200 MB) — never used, this
     # app has no WebEngine/WebEngineWidgets/WebEngineQuick usage anywhere.
     'webengine', 'webview',
-    # Declarative UI stack (QML/Quick/Quick3D and their shader/controls
-    # support) — this app is 100% QtWidgets, never imports QtQml/QtQuick.
+    # Declarative UI stack (QML/Quick and their controls, effects, particles,
+    # dialogs...) and the old Qt3D modules. The DM screen's 3D map uses Qt
+    # Quick 3D, and the handful of files it needs are let back in by
+    # _KEEP_3D below; the rest of this stack stays out.
     'qml', 'quick', 'qtquick', 'q3d', '3drender', '3dcore', '3danimation',
     '3dextras', '3dinput', '3dlogic', 'shadertools',
     # Data-viz/graphing/multimedia/charting modules this app doesn't use.
@@ -95,9 +98,45 @@ _DEAD_WEIGHT_MARKERS = [
     os.sep + 'qsvg',
 ]
 
+# The DM screen's 3D map (dnd_app/ui_desktop/map_3d.py) is a QQuickWidget
+# showing a Qt Quick 3D scene. These are exactly the libraries it loads and
+# the QML modules its scene imports (QtQuick, QtQuick3D, and QtQml under
+# them) — checked by listing what a running 3D view has loaded. Without them
+# the app still runs and the map stays 2D (map_3d.available() says no).
+_KEEP_3D_LIBS = (
+    # Qt's own libraries: Qt6Qml.dll on Windows, libQt6Qml.so.6 on Linux
+    'qt6qml.', 'qt6qmlmeta.', 'qt6qmlmodels.', 'qt6qmlworkerscript.',
+    'qt6quick.', 'qt6quickwidgets.', 'qt6quick3d.', 'qt6quick3druntimerender.',
+    'qt6quick3dutils.', 'qt6shadertools.',
+    # the Python bindings: QtQml.pyd, QtQml.abi3.so, libpyside6qml...
+    'qtqml.', 'qtquick.', 'qtquickwidgets.', 'qtquick3d.', 'pyside6qml',
+)
+_KEEP_3D_MODULES = {'pyside6.qtqml', 'pyside6.qtquick', 'pyside6.qtquickwidgets', 'pyside6.qtquick3d'}
+_QML_DIR = os.sep + 'qml' + os.sep
+
+
+def _keep_for_3d(path: str) -> bool:
+    low = path.lower()
+    if low in _KEEP_3D_MODULES:
+        return True
+    name = os.path.basename(low)
+    if name.endswith(('.pyi', '.cpp', '.rst', '.qmltypes', '.qml')):
+        return False                      # stubs, glue sources, docs, tooling — never loaded at runtime
+    if any(name.startswith(k) or name.startswith('lib' + k) for k in _KEEP_3D_LIBS):
+        return True
+    if _QML_DIR not in path:
+        return False
+    parts = path.split(_QML_DIR, 1)[1].split(os.sep)
+    if parts[0] in ('QtQuick', 'QtQuick3D'):
+        return len(parts) == 2            # qmldir, .qmltypes and the plugin only, no submodules
+    if parts[0] == 'QtQml':
+        return len(parts) == 2 or parts[1] in ('Models', 'WorkerScript')
+    return False
+
+
 def _is_dead_weight(path: str) -> bool:
     low = path.lower()
-    return any(marker in low for marker in _DEAD_WEIGHT_MARKERS)
+    return any(marker in low for marker in _DEAD_WEIGHT_MARKERS) and not _keep_for_3d(path)
 
 _before_datas, _before_bins, _before_hidden = len(pyside6_datas), len(pyside6_binaries), len(pyside6_hiddenimports)
 pyside6_datas = [(s, d) for s, d in pyside6_datas if not _is_dead_weight(s)]
@@ -149,16 +188,13 @@ QT_EXCLUDES = [
     'PySide6.QtLocation',
     'PySide6.QtMultimedia',
     'PySide6.QtMultimediaWidgets',
-    'PySide6.QtNetwork',
     'PySide6.QtNfc',
-    'PySide6.QtOpenGL',
+    # (QtNetwork, QtOpenGL, QtQml, QtQuick, QtQuickWidgets and QtQuick3D are
+    # NOT excluded: the DM screen's 3D map needs them -- QtQml's binding
+    # imports QtNetwork, QtQuick's imports QtOpenGL.)
     'PySide6.QtOpenGLWidgets',
     'PySide6.QtPositioning',
     'PySide6.QtPrintSupport',
-    'PySide6.QtQml',
-    'PySide6.QtQuick',
-    'PySide6.QtQuickWidgets',
-    'PySide6.QtQuick3D',
     'PySide6.QtQuickControls2',
     'PySide6.QtQuickTest',
     'PySide6.QtRemoteObjects',

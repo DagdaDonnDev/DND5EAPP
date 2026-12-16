@@ -225,9 +225,10 @@ from PySide6.QtWidgets import QWidget            # noqa: E402
 
 
 class PropCube(QWidget):
-    """A block drawn in 3D, to turn (drag) and to click a face of: each
-    click goes solid → see-through → open. Emits (face, state), face 0-3
-    the sides (back, right, front, left) and 4 the top."""
+    """A block drawn in 3D (a box, cylinder, sphere, cone or pyramid), to
+    turn (drag) and to click a face of: each click goes solid → see-through
+    → open. Emits (face, state), face 0-3 the sides (back, right, front,
+    left; a round one's side all the way round is 0) and 4 the top."""
 
     face_changed = Signal(int, str)
     STATES = ("solid", "clear", "open")
@@ -251,7 +252,10 @@ class PropCube(QWidget):
         return self.M.prop_sides(self.pr) + [self.M.prop_top(self.pr)]
 
     def _faces(self):
-        """[(face, polygon, depth)] far to near."""
+        """[(face, polygon, depth, shade)] far to near: shade how much darker
+        it's drawn, lit from up and to the left."""
+        M = self.M
+        shape = M.prop_shape(self.pr)
         w, d, h = (max(0.5, float(self.pr.get(k, 5))) for k in ("w", "d", "h"))
         big = max(w, d, h)
         w, d, h = (max(v, big * 0.22) for v in (w, d, h))     # thin ones stay clickable
@@ -259,21 +263,61 @@ class PropCube(QWidget):
         a, p = math.radians(self.yaw), math.radians(self.pitch)
         cx, cy = self.width() / 2, (self.height() - 20) / 2 + h * k * math.cos(p) / 2
 
-        def pt(x, y, z):
-            xr = x * math.cos(a) - y * math.sin(a)
-            yr = x * math.sin(a) + y * math.cos(a)
-            return (QPointF(cx + xr * k, cy + (yr * math.sin(p) - z * math.cos(p)) * k),
-                    yr * math.cos(p) + z * math.sin(p))
-        corners = [(-w / 2, -d / 2), (w / 2, -d / 2), (w / 2, d / 2), (-w / 2, d / 2)]
-        bot = [pt(x, y, 0) for x, y in corners]
-        top = [pt(x, y, h) for x, y in corners]
+        def rot(x, y, z):
+            return (x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a), z)
+
+        def scr(v):
+            xr, yr, z = v
+            return QPointF(cx + xr * k, cy + (yr * math.sin(p) - z * math.cos(p)) * k)
+
+        light = (-0.45, -0.35, 0.82)
         faces = []
-        for i in range(4):
-            j = (i + 1) % 4
-            quad = [bot[i], bot[j], top[j], top[i]]
-            faces.append((i, QPolygonF([q for q, _z in quad]), sum(z for _q, z in quad) / 4))
-        faces.append((4, QPolygonF([q for q, _z in top]), sum(z for _q, z in top) / 4 + 0.01))
-        faces.sort(key=lambda f: f[2])
+
+        def add(face, pts3):
+            r = [rot(*q) for q in pts3]
+            depth = sum(yr * math.cos(p) + z * math.sin(p) for _x, yr, z in r) / len(r)
+            # its normal, for the shading
+            (ax, ay, az), (bx, by, bz), (qx, qy, qz) = r[0], r[1], r[-1]
+            ux, uy, uz = bx - ax, by - ay, bz - az
+            vx, vy, vz = qx - ax, qy - ay, qz - az
+            nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+            n = math.sqrt(nx * nx + ny * ny + nz * nz) or 1
+            lam = abs(nx * light[0] + ny * light[1] + nz * light[2]) / n
+            faces.append((face, QPolygonF([scr(q) for q in r]), depth, int(175 - 75 * lam)))
+
+        if shape in ("box", "pyramid"):
+            ring = [(-w / 2, -d / 2), (w / 2, -d / 2), (w / 2, d / 2), (-w / 2, d / 2)]
+            for i in range(4):
+                (x0, y0), (x1, y1) = ring[i], ring[(i + 1) % 4]
+                if shape == "box":
+                    add(i, [(x0, y0, 0), (x1, y1, 0), (x1, y1, h), (x0, y0, h)])
+                else:
+                    add(i, [(x0, y0, 0), (x1, y1, 0), (0, 0, h)])
+            if shape == "box":
+                add(4, [(x, y, h) for x, y in ring])
+        elif shape in ("cylinder", "cone"):
+            n = 16
+            ring = [(w / 2 * math.cos(2 * math.pi * i / n), d / 2 * math.sin(2 * math.pi * i / n)) for i in range(n)]
+            for i in range(n):
+                (x0, y0), (x1, y1) = ring[i], ring[(i + 1) % n]
+                if shape == "cylinder":
+                    add(0, [(x0, y0, 0), (x1, y1, 0), (x1, y1, h), (x0, y0, h)])
+                else:
+                    add(0, [(x0, y0, 0), (x1, y1, 0), (0, 0, h)])
+            if shape == "cylinder":
+                add(4, [(x, y, h) for x, y in ring])
+        else:   # a sphere (or a dome, squashed), low poly
+            lat, lon = 6, 12
+
+            def at(i, j):
+                t = math.pi * i / lat - math.pi / 2
+                f = 2 * math.pi * j / lon
+                return (w / 2 * math.cos(t) * math.cos(f), d / 2 * math.cos(t) * math.sin(f), h / 2 + h / 2 * math.sin(t))
+            for i in range(lat):
+                for j in range(lon):
+                    pts = [at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)]
+                    add(0, pts if i else [pts[0], pts[2], pts[3]])
+        faces.sort(key=lambda f: f[2] + (0.01 if f[0] == 4 else 0))
         return faces
 
     def paintEvent(self, _e):
@@ -288,16 +332,15 @@ class PropCube(QWidget):
                    "Click a face to change it")
         col = QColor(self.pr.get("colour") or "#8d6e4c")
         states = self.states()
-        shade = {0: 120, 1: 100, 2: 85, 3: 110, 4: 70}       # darker() amounts: the top lightest
-        for face, poly, _z in self._faces():
+        for face, poly, _z, shade in self._faces():
             st = states[face]
-            c = col.darker(shade[face]) if face < 4 else col.lighter(115)
+            c = col.darker(shade) if face < 4 else col.lighter(115)
             hot = face == self._hover
             if st == "solid":
-                p.setBrush(c); p.setPen(QPen(c.darker(160), 1.5))
+                p.setBrush(c); p.setPen(QPen(c.darker(135), 1))
             elif st == "clear":
                 fill = QColor(c); fill.setAlpha(70)
-                p.setBrush(QBrush(fill)); p.setPen(QPen(c.lighter(140), 1.5))
+                p.setBrush(QBrush(fill)); p.setPen(QPen(c.lighter(140), 1.2))
             else:
                 p.setBrush(Qt.NoBrush); p.setPen(QPen(QColor(TEXT2), 1.2, Qt.DotLine))
             if hot:
@@ -318,7 +361,7 @@ class PropCube(QWidget):
         p.end()
 
     def _face_at(self, pos):
-        for face, poly, _z in reversed(self._faces()):        # nearest first
+        for face, poly, _z, _s in reversed(self._faces()):     # nearest first
             if poly.containsPoint(pos, Qt.OddEvenFill):
                 return face
         return None

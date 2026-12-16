@@ -11,6 +11,11 @@ A character sees a square they have a clear line to if it's lit, or if
 it's within their darkvision (dim light as if bright, darkness as dim
 light, in shades of grey).
 
+Darkness: a light put down with "dark" darkens instead. Magical darkness
+(the Darkness spell) lets no light in, and neither darkvision nor anything
+else in this file sees into or through it; a plain deep shadow is dark
+(darkvision sees it grey) unless a light source lights it.
+
 The result for a floor is {(x, y): level}, level being "bright", "dim" or
 "grey" (seen in darkness by darkvision). What the party has seen stays on
 the players' map, dimmed ("explored").
@@ -23,16 +28,23 @@ LEVELS = {"grey": 1, "dim": 2, "bright": 3}
 AMBIENT = ("bright", "dim", "dark")
 AMBIENT_NAMES = {"bright": "Daylight", "dim": "Dim light", "dark": "Darkness"}
 
-# (name, bright ft, dim ft beyond it)
+# (name, bright ft, dim ft beyond it), dimmest first
 LIGHTS = (
-    ("Torch", 20, 20), ("Lantern", 30, 30), ("Candle", 5, 5), ("Campfire", 20, 20),
-    ("Light (cantrip)", 20, 20), ("Continual Flame", 20, 20), ("Daylight (spell)", 60, 60),
-    ("Dancing Lights", 0, 10), ("Glowing fungus", 0, 10),
+    ("Glowing fungus", 0, 10), ("Dancing Lights", 0, 10), ("Lantern, hood down", 0, 5), ("Candle", 5, 5),
+    ("Lamp", 15, 30), ("Torch", 20, 20), ("Campfire", 20, 20), ("Light (cantrip)", 20, 20),
+    ("Continual Flame", 20, 20), ("Lantern", 30, 30), ("Bonfire", 40, 40), ("Daylight (spell)", 60, 60),
 )
+# (name, reach ft, "magic" or "plain")
+DARKS = (("Darkness (spell)", 15, "magic"), ("Deep shadow", 10, "plain"))
+DARK_NAMES = {"magic": "Magical darkness", "plain": "Deep shadow"}
 
 
 def light_preset(name):
     return next((l for l in LIGHTS if l[0] == name), None)
+
+
+def dark_preset(name):
+    return next((d for d in DARKS if d[0] == name), None)
 
 
 def floor_light(m, fid) -> str:
@@ -84,9 +96,16 @@ def merged_segments(m, fid, kinds=("wall", "door")) -> list:
 _SAMPLES = ((0.5, 0.5), (0.15, 0.15), (0.85, 0.15), (0.15, 0.85), (0.85, 0.85))
 
 
-def _sees_cell(ex, ey, cx, cy, segs) -> bool:
+def _sees_cell(ex, ey, cx, cy, segs, blind=None) -> bool:
+    """A clear line to any of five points in the square (its middle and
+    near its corners), not through walls nor through `blind` squares."""
+    if blind:
+        bx = [x for x, _y in blind]; by = [y for _x, y in blind]
+        box = (min(bx), min(by), max(bx) + 1, max(by) + 1)
+        if max(ex, cx + 1) < box[0] or min(ex, cx) > box[2] or max(ey, cy + 1) < box[1] or min(ey, cy) > box[3]:
+            blind = None              # nowhere near it
     for sx, sy in _SAMPLES:
-        if M.clear_line(ex, ey, cx + sx, cy + sy, segs):
+        if M.clear_line(ex, ey, cx + sx, cy + sy, segs) and not (blind and _through(ex, ey, cx + sx, cy + sy, blind)):
             return True
     return False
 
@@ -117,7 +136,7 @@ def light_levels(m, fid, lights, segs=None) -> dict:
 def map_lights(m, fid) -> list:
     """Every light on the floor: those placed on it and those carried."""
     out = [(l["x"], l["y"], l.get("bright", 20), l.get("dim", 20))
-           for l in m.get("lights", []) if l.get("floor") == fid]
+           for l in m.get("lights", []) if l.get("floor") == fid and not l.get("dark")]
     for p in m["pieces"]:
         if p.get("floor") == fid and p.get("light"):
             pre = light_preset(p["light"])
@@ -127,6 +146,50 @@ def map_lights(m, fid) -> list:
     return out
 
 
+def dark_sources(m, fid) -> list:
+    """[(x, y, reach ft, "magic" | "plain")]: darkness put down, and carried
+    (Darkness cast on something someone holds)."""
+    out = [(l["x"], l["y"], l.get("bright", 15), l["dark"])
+           for l in m.get("lights", []) if l.get("floor") == fid and l.get("dark")]
+    for p in m["pieces"]:
+        if p.get("floor") == fid and p.get("light"):
+            pre = dark_preset(p["light"])
+            if pre:
+                cx, cy = M.piece_centre(p)
+                out.append((cx, cy, pre[1], pre[2]))
+    return out
+
+
+def dark_cells(m, fid, segs=None) -> dict:
+    """{(x, y): "magic" | "plain"}: the squares in darkness (walls stop it
+    spreading, as they stop light); magic wins where they overlap."""
+    srcs = dark_sources(m, fid)
+    if not srcs:
+        return {}
+    if segs is None:
+        segs = merged_segments(m, fid)
+    out = {}
+    for lx, ly, reach, kind in srcs:
+        r = reach / M.SQUARE_FT
+        for cx in range(max(0, math.floor(lx - r - 1)), min(m["w"], math.ceil(lx + r + 1))):
+            for cy in range(max(0, math.floor(ly - r - 1)), min(m["h"], math.ceil(ly + r + 1))):
+                if math.hypot(cx + 0.5 - lx, cy + 0.5 - ly) > r + 0.35 or out.get((cx, cy)) == "magic":
+                    continue
+                if _sees_cell(lx, ly, cx, cy, segs):
+                    out[(cx, cy)] = kind
+    return out
+
+
+def _through(ex, ey, tx, ty, cells) -> bool:
+    """Whether a line of sight passes through any of the squares."""
+    n = max(1, int(math.hypot(tx - ex, ty - ey) * 4))
+    for i in range(1, n):
+        t = i / n
+        if (math.floor(ex + (tx - ex) * t), math.floor(ey + (ty - ey) * t)) in cells:
+            return True
+    return False
+
+
 def visible(m, fid, viewers) -> dict:
     """What the viewers see on the floor. viewers: [(x, y, darkvision ft)],
     x, y their eyes (a piece's centre), in squares."""
@@ -134,14 +197,22 @@ def visible(m, fid, viewers) -> dict:
         return {}
     segs = merged_segments(m, fid)
     ambient = floor_light(m, fid)
-    lit = light_levels(m, fid, map_lights(m, fid), segs) if ambient != "bright" else {}
+    dark = dark_cells(m, fid, segs)
+    magic = {c for c, k in dark.items() if k == "magic"}
+    lit = light_levels(m, fid, map_lights(m, fid), segs) if (ambient != "bright" or dark) else {}
     out = {}
     for ex, ey, dv in viewers:
         rdv = dv / M.SQUARE_FT
+        if (math.floor(ex), math.floor(ey)) in magic:
+            continue                    # in magical darkness: blind
         for cx in range(m["w"]):
             for cy in range(m["h"]):
-                light = "bright" if ambient == "bright" else max(
-                    ("dim" if ambient == "dim" else ""), lit.get((cx, cy), ""), key=lambda v: LEVELS.get(v, 0))
+                if (cx, cy) in magic:
+                    continue
+                shade = (cx, cy) in dark                 # a deep shadow: only what lights it
+                light = "bright" if ambient == "bright" and not shade else max(
+                    ("dim" if ambient == "dim" and not shade else ""), lit.get((cx, cy), ""),
+                    key=lambda v: LEVELS.get(v, 0))
                 d = math.hypot(cx + 0.5 - ex, cy + 0.5 - ey)
                 level = light if light else None
                 if rdv and d <= rdv + 0.35:
@@ -151,7 +222,7 @@ def visible(m, fid, viewers) -> dict:
                 if LEVELS[level] <= LEVELS.get(out.get((cx, cy)), 0):
                     continue
                 own = int(ex) == cx and int(ey) == cy
-                if own or _sees_cell(ex, ey, cx, cy, segs):
+                if own or _sees_cell(ex, ey, cx, cy, segs, magic):
                     out[(cx, cy)] = level
     return out
 

@@ -69,10 +69,12 @@ SHORTCUTS = [
     ("Ctrl+Right / Ctrl+Left", "DM screen: next turn / back a turn"),
     ("Ctrl+M", "DM screen: add monsters from the Bestiary"),
     ("Ctrl+I", "DM screen: import a player's character"),
-    ("V B F W T G K O S A L H E", "DM screen map: Select, Room, Ground, Wall, Trace, Tree, Block, Door, "
-                                  "Stairs, Spell area, Light, Fog, Erase"),
+    ("V B F W T G K A L H M N E", "DM screen map: Select, Room, Ground, Wall, Trace, Environment, Shape, "
+                                  "Spell area, Light, Fog, Mark, Twinkle, Erase"),
+    ("O / S", "DM screen map: the Wall tool putting in doors / the Room tool putting down stairs"),
     ("Ctrl+C / V / X / D", "DM screen map: copy, paste, cut, duplicate (Ctrl+Z / Ctrl+Y undo, redo)"),
-    ("Right-drag / middle-drag", "DM screen map: move the view / turn it"),
+    ("Right-drag / middle-drag", "DM screen map: move the view / turn it (in 3D, tilt it too)"),
+    ("Ctrl+3", "DM screen map: 2D or 3D"),
     ("Ctrl+Enter", "DM screen map: show the players what your map shows"),
     ("Alt+click", "DM screen map: ping a spot on both maps"),
     ("Ctrl+,", "Settings"),

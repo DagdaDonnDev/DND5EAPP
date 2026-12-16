@@ -2,7 +2,8 @@
 
 A map is a grid of 5-ft squares, with one or more floors (a building's
 storeys, a cellar). On each floor:
-  cells   squares with ground in them: "floor", "difficult", "water", "pit"
+  cells   squares with ground in them: "floor", "difficult", a liquid
+          ("water", "deep", "mud", "lava", "acid"), "ice" or "pit"
   edges   walls, doors and windows, each one square long, on the lines
           between squares or corner to corner across one (for caves):
           "x,y,h" (x,y)-(x+1,y)    "x,y,v" (x,y)-(x,y+1)
@@ -35,6 +36,15 @@ a table is a top on legs, a counter is open at the back, a tunnel at both
 ends. The solid sides of one as tall as a person (SIGHT_FT) or taller
 block sight and spells as a wall does; a lower one is cover you can see
 over.
+"marks" are squares the DM has painted to remember something (a trap, a
+spot that looks wrong): {"id", "floor", "kind", "who" ("dm": only the DM
+sees it, "all": the players too), "note", "cells": ["x,y", ...]}.
+"twinkles" are glints the DM puts down to draw the players' eye to a
+spot, shown on their map (even in the fog): {"id", "floor", "x", "y",
+"colour"}. A light with "dark" is darkness instead: "magic" (the Darkness
+spell: no light gets in, darkvision can't see into or through it) or
+"plain" (a deep shadow: dark, though a light can still light it), out to
+"bright" feet.
 Positions are in squares; a piece's x, y is its top-left square.
 """
 import copy
@@ -42,8 +52,11 @@ import math
 import uuid
 
 SQUARE_FT = 5
-TERRAIN = ("floor", "difficult", "water", "pit")
-TERRAIN_NAMES = {"floor": "Floor", "difficult": "Difficult terrain", "water": "Water", "pit": "Pit"}
+TERRAIN = ("floor", "difficult", "water", "deep", "mud", "ice", "lava", "acid", "pit")
+TERRAIN_NAMES = {"floor": "Floor", "difficult": "Difficult terrain", "water": "Water, shallow",
+                 "deep": "Deep water (swim)", "mud": "Mud, swamp", "ice": "Ice (slippery)", "lava": "Lava",
+                 "acid": "Acid, slime", "pit": "Pit"}
+LIQUIDS = {"water", "deep", "mud", "lava", "acid"}
 EDGE_KINDS = ("wall", "door", "open", "window")      # "open": a door standing open
 SIZES = ("Tiny", "Small", "Medium", "Large", "Huge", "Gargantuan")
 SIZE_SQUARES = {"Tiny": 1, "Small": 1, "Medium": 1, "Large": 2, "Huge": 3, "Gargantuan": 4}
@@ -76,10 +89,24 @@ LINE_KINDS = ("wall", "cliff", "foliage")
 LINE_NAMES = {"wall": "Wall, rock (stops moving and seeing)",
               "cliff": "Cliff, ledge, fence (stops moving, not seeing)",
               "foliage": "Trees, bushes (stop seeing, not moving)"}
-# (name, width ft, depth ft, height ft) for the Block tool
+# (name, width ft, depth ft, height ft) for the Shape tool
 PROPS = (("Crate", 5, 5, 4), ("Chest", 5, 2.5, 3), ("Barrel", 2.5, 2.5, 4), ("Table", 10, 5, 3),
-         ("Counter", 10, 5, 4), ("Cart", 5, 10, 5), ("Bookcase", 5, 2.5, 7), ("Pillar", 5, 5, 20),
-         ("Boulder", 10, 10, 8), ("Tunnel", 5, 15, 6))
+         ("Round table", 5, 5, 3), ("Counter", 10, 5, 4), ("Cart", 5, 10, 5), ("Bookcase", 5, 2.5, 7),
+         ("Pillar", 5, 5, 20), ("Round pillar", 5, 5, 20), ("Statue", 5, 5, 8), ("Potted plant", 2.5, 2.5, 4),
+         ("Well", 5, 5, 3), ("Tree trunk", 5, 5, 30), ("Huge tree", 15, 15, 60), ("Boulder", 10, 10, 8),
+         ("Dome", 20, 20, 10), ("Orb", 2.5, 2.5, 2.5), ("Tent", 10, 10, 7), ("Obelisk", 5, 5, 20),
+         ("Spire", 5, 5, 25), ("Haystack", 10, 10, 8), ("Tunnel", 5, 15, 6))
+# the shapes, and the presets that aren't a box. A cylinder's, sphere's and
+# cone's width is across it (its depth the same); a pyramid stands on a
+# rectangle. A sphere's height is its own: a squashed one is a dome.
+PROP_SHAPES = ("box", "cylinder", "sphere", "cone", "pyramid")
+PROP_SHAPE_NAMES = {"box": "Box", "cylinder": "Cylinder", "sphere": "Sphere, dome", "cone": "Cone",
+                    "pyramid": "Pyramid"}
+PROP_PRESET_SHAPE = {"Barrel": "cylinder", "Round table": "cylinder", "Round pillar": "cylinder",
+                     "Statue": "cylinder", "Potted plant": "cylinder", "Well": "cylinder", "Tree trunk": "cylinder",
+                     "Huge tree": "cylinder", "Boulder": "sphere", "Dome": "sphere", "Orb": "sphere",
+                     "Tent": "pyramid", "Obelisk": "pyramid", "Spire": "cone", "Haystack": "cone"}
+PROP_ROUND = {k for k, v in PROP_PRESET_SHAPE.items() if v in ("cylinder", "sphere", "cone")}
 FACE_STATES = ("solid", "clear", "open")
 FACE_NAMES = {"solid": "Solid", "clear": "See-through", "open": "Open"}
 _S, _O = "solid", "open"
@@ -88,9 +115,14 @@ PROP_FORMS = {"solid": ((_S, _S, _S, _S), _S), "table": ((_O, _O, _O, _O), _S), 
               "tunnel": ((_O, _S, _O, _S), _S), "walls": ((_S, _S, _S, _S), _O)}
 PROP_FORM_NAMES = {"solid": "Solid", "table": "Table: a top on legs", "counter": "Counter: open at the back",
                    "tunnel": "Tunnel: open at both ends", "walls": "Walls, no top"}
-PROP_DEFAULT_FORM = {"Table": "table", "Counter": "counter", "Tunnel": "tunnel"}
+PROP_DEFAULT_FORM = {"Table": "table", "Round table": "table", "Counter": "counter", "Tunnel": "tunnel",
+                     "Well": "walls"}
 PROP_COLOURS = ("#8d6e4c", "#a8743f", "#6b7280", "#495057", "#7c5c3b", "#5c7cfa", "#2f9e44", "#c92a2a")
 SIGHT_FT = 6
+# (kind, name, colour, sign) for the squares the DM marks
+MARKS = (("trap", "Trap", "#e03131", "!"), ("hazard", "Hazard", "#fab005", "⚠"), ("odd", "Something odd", "#f08c00", "?"),
+         ("secret", "Secret", "#ae3ec9", "S"), ("safe", "Safe", "#2f9e44", "✓"), ("note", "Note", "#1c7ed6", "i"))
+TWINKLE_COLOURS = ("#fff3bf", "#ffffff", "#a5d8ff", "#b2f2bb", "#eebefa")
 AREA_COLOURS = ("#e8590c", "#fa5252", "#f08c00", "#fcc419", "#94d82d", "#40c057",
                 "#4dabf7", "#748ffc", "#d0bfff", "#adb5bd", "#343a40")
 
@@ -103,7 +135,8 @@ def blank_map(name="New map", w=30, h=20) -> dict:
     return {"id": new_id(), "name": name, "w": int(w), "h": int(h),
             "floors": [{"id": "f0", "name": "Ground floor", "level": 0}],
             "cells": {"f0": {}}, "edges": {"f0": {}}, "lines": {"f0": []},
-            "stairs": [], "pieces": [], "areas": [], "lights": [], "props": [], "grid": True}
+            "stairs": [], "pieces": [], "areas": [], "lights": [], "props": [], "marks": [], "twinkles": [],
+            "grid": True}
 
 
 def tidy(m: dict) -> dict:
@@ -119,7 +152,7 @@ def tidy(m: dict) -> dict:
     m.setdefault("lines", {})
     for f in m["floors"]:
         m["lines"].setdefault(f["id"], [])
-    for key in ("stairs", "pieces", "areas", "lights", "props"):
+    for key in ("stairs", "pieces", "areas", "lights", "props", "marks", "twinkles"):
         m.setdefault(key, [])
     m.setdefault("grid", True)
     return m
@@ -146,7 +179,7 @@ def remove_floor(m, fid):
         return
     m["floors"] = [f for f in m["floors"] if f["id"] != fid]
     m["cells"].pop(fid, None); m["edges"].pop(fid, None); m.get("lines", {}).pop(fid, None)
-    for key in ("stairs", "pieces", "areas", "lights", "props"):
+    for key in ("stairs", "pieces", "areas", "lights", "props", "marks", "twinkles"):
         m[key] = [o for o in m.get(key, []) if o.get("floor") != fid]
     for s in m["stairs"]:
         if s.get("to") == fid:
@@ -249,10 +282,39 @@ def blocking_segments(m, fid, kinds=("wall", "door", "window")) -> list:
         (line_segments(m, fid, ("wall",)) + prop_segments(m, fid) if "wall" in kinds else [])
 
 
-def new_prop(fid, name, x, y, w, d, h, angle=0, colour=None, form=None) -> dict:
+def new_prop(fid, name, x, y, w, d, h, angle=0, colour=None, form=None, shape=None) -> dict:
     sides, top = PROP_FORMS[form or PROP_DEFAULT_FORM.get(name, "solid")]
+    shape = shape or PROP_PRESET_SHAPE.get(name, "box")
+    if shape in ("cylinder", "sphere", "cone"):
+        d = w
+        # a round one has the one side, all the way round
+        sides = ((sides[0] if shape == "cylinder" else "solid"),) * 4
+    if shape in ("sphere", "cone", "pyramid"):
+        top = "solid"            # (they've no top of their own)
     return {"id": new_id(), "floor": fid, "name": name, "x": x, "y": y, "w": w, "d": d, "h": h,
-            "angle": angle, "colour": colour or PROP_COLOURS[0], "sides": list(sides), "top": top}
+            "angle": angle, "colour": colour or PROP_COLOURS[0], "sides": list(sides), "top": top,
+            "shape": shape}
+
+
+def prop_shape(pr) -> str:
+    return pr.get("shape") if pr.get("shape") in PROP_SHAPES else "box"
+
+
+def is_round(pr) -> bool:
+    return prop_shape(pr) in ("cylinder", "sphere", "cone")
+
+
+ROUND_SIDES = 16
+
+
+def prop_outline(pr) -> list:
+    """Its outline seen from above, in squares: the four corners of a block,
+    or a ring of points round a cylinder."""
+    if not is_round(pr):
+        return prop_corners(pr)
+    r = pr["w"] / SQUARE_FT / 2
+    return [(pr["x"] + r * math.cos(2 * math.pi * (i + 0.5) / ROUND_SIDES),
+             pr["y"] + r * math.sin(2 * math.pi * (i + 0.5) / ROUND_SIDES)) for i in range(ROUND_SIDES)]
 
 
 def face_state(v) -> str:
@@ -290,15 +352,16 @@ def prop_segments(m, fid, tall_only=True) -> list:
     out = []
     for pr in m.get("props", []):
         if pr.get("floor") == fid and (not tall_only or pr.get("h", 0) >= SIGHT_FT):
-            c = prop_corners(pr)
+            c = prop_outline(pr)
             sides = prop_sides(pr)
-            out += [(*c[i], *c[(i + 1) % 4]) for i in range(4) if sides[i] == "solid"]
+            n = len(c)
+            out += [(*c[i], *c[(i + 1) % n]) for i in range(n) if sides[0 if n != 4 else i] == "solid"]
     return out
 
 
 def prop_at(m, fid, x, y):
     for pr in reversed(m.get("props", [])):
-        if pr.get("floor") == fid and _in_poly(x, y, prop_corners(pr)):
+        if pr.get("floor") == fid and _in_poly(x, y, prop_outline(pr)):
             return pr
     return None
 
@@ -491,6 +554,51 @@ def stairs_on(m, fid) -> list:
     return [s for s in m["stairs"] if s.get("floor") == fid or s.get("to") == fid]
 
 
+# ── marked squares and twinkles ─────────────────────────────────────────────
+
+def mark_style(kind):
+    return next((k for k in MARKS if k[0] == kind), MARKS[-1])
+
+
+def mark_cells(mk) -> list:
+    return [tuple(map(int, c.split(","))) for c in mk.get("cells", [])]
+
+
+def mark_at(m, fid, x, y):
+    """The marked squares (the newest first) that take in a point."""
+    key = f"{math.floor(x)},{math.floor(y)}"
+    return next((mk for mk in reversed(m.get("marks", [])) if mk.get("floor") == fid and key in mk["cells"]), None)
+
+
+def mark(m, fid, cells, kind, who, into=None) -> dict:
+    """Mark squares: added to `into` (a mark being painted), else to a mark
+    of the same kind, for the same eyes, that they touch, else a new one."""
+    cells = {(x, y) for x, y in cells if 0 <= x < m["w"] and 0 <= y < m["h"]}
+    if into is None:
+        near = {(x + dx, y + dy) for x, y in cells for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+        into = next((mk for mk in m.get("marks", []) if mk.get("floor") == fid and mk.get("kind") == kind
+                     and mk.get("who") == who and near & set(mark_cells(mk))), None)
+    if into is None:
+        into = {"id": new_id(), "floor": fid, "kind": kind, "who": who, "note": "", "cells": []}
+        m.setdefault("marks", []).append(into)
+    have = set(into["cells"])
+    into["cells"] = into["cells"] + sorted(f"{x},{y}" for x, y in cells if f"{x},{y}" not in have)
+    return into
+
+
+def unmark(m, fid, cells):
+    """Rub marks off squares; a mark with none left goes."""
+    keys = {f"{x},{y}" for x, y in cells}
+    for mk in m.get("marks", []):
+        if mk.get("floor") == fid:
+            mk["cells"] = [c for c in mk["cells"] if c not in keys]
+    m["marks"] = [mk for mk in m.get("marks", []) if mk["cells"]]
+
+
+def new_twinkle(fid, x, y, colour=None) -> dict:
+    return {"id": new_id(), "floor": fid, "x": x, "y": y, "colour": colour or TWINKLE_COLOURS[0]}
+
+
 # ── copying and moving ──────────────────────────────────────────────────────
 
 def region_contents(m, fid, rect) -> dict:
@@ -507,7 +615,12 @@ def region_contents(m, fid, rect) -> dict:
             edges[ekey(x - x0, y - y0, o)] = kind
     lines = [{**clone(ln), "pts": [[px - x0, py - y0] for px, py in ln["pts"]]}
              for ln in m.get("lines", {}).get(fid, []) if _line_in(ln, rect)]
-    return {"cells": cells, "edges": edges, "lines": lines, "w": x1 - x0, "h": y1 - y0}
+    marks = []
+    for mk in m.get("marks", []):
+        inside = [(x - x0, y - y0) for x, y in mark_cells(mk) if x0 <= x < x1 and y0 <= y < y1]
+        if mk.get("floor") == fid and inside:
+            marks.append({**clone(mk), "cells": [f"{x},{y}" for x, y in inside]})
+    return {"cells": cells, "edges": edges, "lines": lines, "marks": marks, "w": x1 - x0, "h": y1 - y0}
 
 
 def _line_in(ln, rect):
@@ -527,6 +640,7 @@ def clear_region(m, fid, rect):
             del m["edges"][fid][k]
     if fid in m.get("lines", {}):
         m["lines"][fid] = [ln for ln in m["lines"][fid] if not _line_in(ln, rect)]
+    unmark(m, fid, {(x, y) for x in range(x0, x1) for y in range(y0, y1)})
 
 
 def paste_region(m, fid, region, x, y):
@@ -540,6 +654,11 @@ def paste_region(m, fid, region, x, y):
     for ln in region.get("lines", []):
         m.setdefault("lines", {}).setdefault(fid, []).append(
             {**clone(ln), "id": new_id(), "pts": [[px + x, py + y] for px, py in ln["pts"]]})
+    for mk in region.get("marks", []):
+        cells = [(cx + x, cy + y) for cx, cy in mark_cells(mk)]
+        cells = [f"{a},{b}" for a, b in cells if 0 <= a < m["w"] and 0 <= b < m["h"]]
+        if cells:
+            m.setdefault("marks", []).append({**clone(mk), "id": new_id(), "floor": fid, "cells": cells})
 
 
 def clone(obj):

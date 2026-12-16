@@ -413,3 +413,5 @@ D&D 5e content is used under the Open Gaming License (OGL) and/or with permissio
 - Buildozer and python-for-android, for packaging the Android app
 
 **Class emblems** (the pictures for characters without one of their own): icons made by Lorc and Delapouite, from [game-icons.net](https://game-icons.net), under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+
+**Chess pieces** (the monsters on the DM screen's 3D map): "Low Poly Chess Set" by hanoldaa, from [Sketchfab](https://sketchfab.com/3d-models/low-poly-chess-set-0f440e2b01ca42f8b3fdee8178c51f20), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

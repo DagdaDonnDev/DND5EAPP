@@ -6,17 +6,25 @@ their class colour with their portrait on top, the monsters as chess
 pieces, allies and summons in green), and spell areas that stay on the
 map until removed and stop at walls.
 
-Tools (keys in brackets): Select (V), Room (B), Ground (F), Wall (W),
-Door (O), Stairs (S), Spell area (A), Erase (E). Ctrl+click adds to the
+Tools (keys in brackets): Select (V), Room (B; stairs and slopes too, S),
+Ground (F), Wall (W; windows and doors too, O), Environment (G), Shape (K),
+Spell area (A), Light (L), Fog (H), Mark (M), Twinkle (N), Erase (E).
+Ctrl+click adds to the
 selection, a drag on empty ground selects everything in a box (the ground
 and walls in it too, to copy a room). Ctrl+C / Ctrl+V / Ctrl+X copy, paste
 and cut, Ctrl+D duplicates, Ctrl+Z / Ctrl+Y undo and redo, Delete removes,
 R turns, the arrow keys nudge. The wheel zooms; dragging with the right
 button moves the view, with the middle button turns it.
 
+The 3D button (Ctrl+3) shows the same map in 3D where the computer can
+(map_3d.py; otherwise the button says why and the map stays 2D): the same
+mouse, pieces picked and dragged as in 2D, "Through its eyes" shades what
+the one selected piece can see, "Low walls" cuts the walls down to see in.
+Picking a building tool goes back to 2D.
+
 For a map made from a picture: the picture goes under a floor (see
 map_picture.py), Trace (T) draws walls, cliffs and treelines along it at
-any angle, Tree (G) puts down trees and bushes, and Ground brushes on
+any angle, Environment (G) puts down trees and bushes, and Ground brushes on
 difficult terrain and water.
 
 The map data and geometry are core/dm_map.py's; Board draws it, so the
@@ -25,12 +33,13 @@ players' window can draw the same map.
 import json
 import math
 
-from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QCursor, QDrag, QFont, QFontMetricsF, QLinearGradient,
-                           QPainter, QPainterPath, QPen, QPixmap, QPolygonF)
+                           QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient)
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea,
-                               QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
+                               QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea,
+                               QSizePolicy, QSpinBox, QStackedWidget, QStyle, QStyledItemDelegate, QTabWidget,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from dnd_app.core import dm_map as M
 from dnd_app.core import dm_screen as dm
@@ -42,7 +51,10 @@ PIECE_MIME = "application/x-mimic-dm-piece"
 
 # the board's own colours: a game board, the same in every theme
 VOID = "#0d1015"
-TERRAIN_FILL = {"floor": "#3b4049", "difficult": "#4a3f30", "water": "#1d4e72", "pit": "#050607"}
+TERRAIN_FILL = {"floor": "#3b4049", "difficult": "#4a3f30", "water": "#1d4e72", "deep": "#0f2f52",
+                "mud": "#4a3b24", "ice": "#8fb8cc", "lava": "#b23a0e", "acid": "#4f7f12", "pit": "#050607"}
+# on a picture only what plays differently is tinted, this strongly
+TERRAIN_TINT = {"water": 120, "deep": 170, "mud": 130, "ice": 120, "lava": 170, "acid": 150, "pit": 170}
 WALL = "#e9ecef"
 DOOR = "#c8893f"
 WINDOW = "#74c0fc"
@@ -60,16 +72,37 @@ TOOLS = (("select", "Select", "V", "Pick, move, Ctrl+click for more, drag a box 
          ("trace", "Trace", "T", "Click point to point for a wall, cliff or treeline at any angle, along a "
                                  "picture; double-click, Enter or right-click to finish; click the first point "
                                  "to close it. Shift keeps to the grid corners"),
-         ("tree", "Tree", "G", "Click to put a tree or bush: it hides what's behind it"),
-         ("block", "Block", "K", "Click to put down a crate, chest, table...; drag for a block of your own size. "
+         ("tree", "Environment", "G", "Click to put a tree or bush: it hides what's behind it"),
+         ("block", "Shape", "K", "Click to put down a crate, a pillar, a dome...; drag for one of your own size. "
                                  "As tall as a person or more, it hides what's behind it"),
          ("door", "Door", "O", "Click a wall to make it a door; click a door to make it a wall again"),
          ("stairs", "Stairs", "S", "Drag from the bottom of the stairs to the top"),
          ("area", "Spell area", "A", "Click where it starts, drag to aim it"),
-         ("light", "Light", "L", "Click to put down a light: a torch on the wall, a campfire"),
+         ("light", "Light", "L", "Click to put down a light (a torch on the wall, a campfire) or darkness"),
          ("fog", "Fog", "H", "Drag a box to show the players squares (or hide them again)"),
+         ("mark", "Mark", "M", "Paint squares to remember them: a trap, a hazard, something odd. Only you see "
+                               "them, or the players too"),
+         ("twinkle", "Twinkle", "N", "Click to put a glint on the players' map, even in the fog: a hint "
+                                     "of where to look"),
          ("erase", "Erase", "E", "Click a thing to remove it, or drag a box to clear ground and walls"))
-# (name, across in ft) for the Tree tool
+TOOL_ICONS = {"select": "map_select", "room": "map_room", "ground": "map_ground", "wall": "map_wall",
+              "trace": "map_trace", "tree": "map_tree", "block": "map_block", "door": "map_door",
+              "stairs": "map_stairs", "area": "map_area", "light": "map_light", "fog": "map_fog",
+              "mark": "map_mark", "twinkle": "map_twinkle", "erase": "map_erase",
+              "calib": "picture", "measure": "picture", "picture": "picture"}
+# the ribbon along the top: (caption, tools)
+TOOL_GROUPS = (("SELECT", ("select",)), ("BUILD", ("room", "ground", "wall", "trace")),
+               ("DRESS", ("tree", "block")), ("EFFECTS", ("area", "light", "fog")), ("MARK", ("mark", "twinkle")),
+               ("", ("erase",)))
+# what each tool's settings are headed in the panel on the right
+TOOL_OPTS = {"ground": "GROUND", "wall": "WHAT TO PUT IN", "trace": "WHAT IT IS", "tree": "WHAT TO PUT DOWN",
+             "block": "WHAT TO PUT DOWN", "room": "WHAT TO PUT DOWN", "area": "SPELL", "light": "LIGHT OR DARKNESS", "fog": "SHOW OR HIDE",
+             "mark": "MARK", "twinkle": "COLOUR"}
+# the tools that are a kind of another's: doors go in with the Wall tool,
+# stairs and slopes with the Room tool (their keys still pick them)
+PARENT_TOOL = {"door": "wall", "stairs": "room"}
+PICTURE_TOOLS = {"calib": "Line up the grid", "measure": "Measure", "picture": "Move the picture"}
+# (name, across in ft) for the Environment tool
 TREES = (("Bush", 5), ("Small tree", 10), ("Tree", 15), ("Big tree", 25))
 CLIFF = "#d9a066"
 LEAF = "#69db7c"
@@ -182,12 +215,24 @@ class Board:
                 self._area(p, view, m, a, ("area", a["id"]) in ctx["sel"])
         self._edges(p, view, m, fid, sel=ctx["sel"])
         self._lines(p, view, m, fid, ctx["sel"], pic)
+        if ctx.get("dark_fill"):
+            self._dark(p, view, m, fid, ctx["dark_fill"])
+        marks = ctx.get("marks", "all")
+        if marks == "all":
+            for mk in m.get("marks", []):
+                if mk.get("floor") == fid:
+                    self._mark(p, view, mk, ("mark", mk["id"]) in ctx["sel"])
         if ctx.get("lights"):
             for lt in m.get("lights", []):
                 if lt.get("floor") == fid:
                     self._light(p, view, lt, ("light", lt["id"]) in ctx["sel"])
         if ctx.get("fog"):
             ctx["fog"](p, view)
+        if marks == "shared":
+            # what the DM shares shows over the fog
+            for mk in m.get("marks", []):
+                if mk.get("floor") == fid and mk.get("who") == "all":
+                    self._mark(p, view, mk, False)
         show = ctx.get("show_piece") or (lambda pc: True)
         sel_areas = [a for a in m["areas"] if ("area", a["id"]) in ctx["sel"] and a.get("floor") == fid]
         in_area = {}
@@ -202,6 +247,9 @@ class Board:
             for pc in m["pieces"]:
                 if pc.get("floor") == fid and show(pc):
                     self._label(p, view, ctx, pc)
+        for tw in m.get("twinkles", []):
+            if tw.get("floor") == fid:
+                self._twinkle(p, view, tw, ("twinkle", tw["id"]) in ctx["sel"], ctx.get("phase"))
 
     def _picture(self, p, view, m, fid):
         """The floor's picture, if it has one; True if it was drawn."""
@@ -231,7 +279,7 @@ class Board:
                 # the picture is the ground: only mark what plays differently
                 if t == "floor":
                     continue
-                c = QColor(TERRAIN_FILL[t]); c.setAlpha({"water": 120, "pit": 170}.get(t, 0))
+                c = QColor(TERRAIN_FILL.get(t, TERRAIN_FILL["floor"])); c.setAlpha(TERRAIN_TINT.get(t, 0))
                 if c.alpha():
                     p.fillRect(r, c)
             else:
@@ -246,6 +294,22 @@ class Board:
             elif t == "pit":
                 p.setPen(QPen(QColor("#2b2f36"), max(1.0, s / 18)))
                 p.drawRect(r.adjusted(s * 0.12, s * 0.12, -s * 0.12, -s * 0.12))
+                p.setPen(Qt.NoPen)
+            elif t in M.LIQUIDS and s >= 10:
+                # ripples: two short waves across the square
+                p.setPen(QPen(QColor(TERRAIN_FILL[t]).lighter(150 if t != "deep" else 190), max(1.0, s / 26)))
+                p.setBrush(Qt.NoBrush)
+                for fy in (0.35, 0.72):
+                    path = QPainterPath(QPointF(r.left() + s * 0.15, r.top() + s * fy))
+                    path.cubicTo(QPointF(r.left() + s * 0.35, r.top() + s * (fy - 0.12)),
+                                 QPointF(r.left() + s * 0.55, r.top() + s * (fy + 0.12)),
+                                 QPointF(r.left() + s * 0.8, r.top() + s * fy))
+                    p.drawPath(path)
+                p.setPen(Qt.NoPen)
+            elif t == "ice" and s >= 10:
+                p.setPen(QPen(QColor("#e7f5ff"), max(1.0, s / 26)))
+                p.drawLine(QPointF(r.left() + s * 0.2, r.top() + s * 0.65), QPointF(r.left() + s * 0.45, r.top() + s * 0.3))
+                p.drawLine(QPointF(r.left() + s * 0.55, r.top() + s * 0.8), QPointF(r.left() + s * 0.8, r.top() + s * 0.45))
                 p.setPen(Qt.NoPen)
 
     def _edges(self, p, view, m, fid, faint=False, sel=frozenset()):
@@ -344,6 +408,11 @@ class Board:
         more of its sides show), its closed sides solid and its open ones
         dashed, legs where a top stands on them, its name and height."""
         s = view.scale
+        shape = M.prop_shape(pr)
+        if shape != "box":
+            self._prop_shape(p, view, pr, chosen, shape)
+            self._prop_label(p, view, pr, chosen)
+            return
         pts = [view.to_s(x, y) for x, y in M.prop_corners(pr)]
         poly = QPolygonF(pts)
         col = QColor(pr.get("colour") or M.PROP_COLOURS[0])
@@ -382,10 +451,78 @@ class Board:
             p.setPen(Qt.NoPen); p.setBrush(col.darker(200))
             for q in pts:
                 p.drawRect(QRectF(c + (q - c) * 0.9 - QPointF(r, r), c + (q - c) * 0.9 + QPointF(r, r)))
+        self._prop_label(p, view, pr, chosen)
+
+    def _side_pen(self, s, chosen, col, state):
+        edge = QColor(SELECT) if chosen else col.darker(175)
+        if state == "solid":
+            return QPen(edge, max(2.0, s * 0.09), Qt.SolidLine, Qt.RoundCap)
+        if state == "clear":
+            return QPen(edge if chosen else col.lighter(160), max(1.5, s * 0.05), Qt.DashDotLine)
+        return QPen(edge if chosen else col.lighter(140), 1.2, Qt.DotLine)
+
+    def _prop_shape(self, p, view, pr, chosen, shape):
+        """A cylinder, sphere or cone (round from above) or a pyramid."""
+        s = view.scale
+        col = QColor(pr.get("colour") or M.PROP_COLOURS[0])
+        sides = M.prop_sides(pr)
+        top = M.prop_top(pr)
+        c = view.to_s(pr["x"], pr["y"])
+        pts = [view.to_s(x, y) for x, y in M.prop_outline(pr)]
+        poly = QPolygonF(pts)
+        p.setPen(Qt.NoPen)
+        if shape == "sphere":
+            r = pr["w"] / M.SQUARE_FT / 2 * s
+            g = QRadialGradient(c + QPointF(-r * 0.35, -r * 0.35), r * 1.3)
+            g.setColorAt(0, col.lighter(150)); g.setColorAt(1, col.darker(170))
+            body = QColor(col); body.setAlpha(90)
+            p.setBrush(QBrush(g) if sides[0] == "solid" else body)
+            p.drawPolygon(poly)
+        elif shape == "cone":
+            p.setBrush(col.darker(130) if sides[0] == "solid" else QColor(col.red(), col.green(), col.blue(), 80))
+            p.drawPolygon(poly)
+            p.setPen(QPen(col.lighter(130), max(1.0, s / 30)))
+            for q in pts[::4]:
+                p.drawLine(q, c)
+            p.setPen(Qt.NoPen); p.setBrush(col.lighter(150)); p.drawEllipse(c, max(2.0, s * 0.06), max(2.0, s * 0.06))
+        elif shape == "pyramid":
+            for i in range(4):
+                tri = QPolygonF([pts[i], pts[(i + 1) % 4], c])
+                shade = (110, 135, 160, 125)[i]
+                face = col.darker(shade) if sides[i] == "solid" else QColor(col.red(), col.green(), col.blue(), 70)
+                p.setBrush(face); p.drawPolygon(tri)
+            p.setPen(QPen(col.lighter(130), max(1.0, s / 30)))
+            for q in pts:
+                p.drawLine(q, c)
+        else:   # cylinder: seen from above, its top (inset) on its side
+            if top == "clear":
+                glass = QColor(col); glass.setAlpha(90); p.setBrush(glass); p.drawPolygon(poly)
+            elif top == "solid":
+                p.setBrush(col.darker(140)); p.drawPolygon(poly)
+                k = 1 - min(0.3, 0.04 + pr.get("h", 4) / 120)
+                p.setPen(QPen(col.lighter(130), 1)); p.setBrush(col)
+                p.drawPolygon(QPolygonF([c + (q - c) * k for q in pts]))
+            else:
+                inside = QColor(col); inside.setAlpha(60); p.setBrush(inside); p.drawPolygon(poly)
+            if top != "open" and sides[0] != "solid":
+                r = max(2.0, s * 0.07)
+                p.setPen(Qt.NoPen); p.setBrush(col.darker(200))
+                for q in pts[2::4]:
+                    p.drawRect(QRectF(c + (q - c) * 0.85 - QPointF(r, r), c + (q - c) * 0.85 + QPointF(r, r)))
+        p.setBrush(Qt.NoBrush)
+        if shape == "pyramid":
+            for i in range(4):
+                p.setPen(self._side_pen(s, chosen, col, sides[i])); p.drawLine(pts[i], pts[(i + 1) % 4])
+        else:
+            p.setPen(self._side_pen(s, chosen, col, sides[0])); p.drawPolygon(poly)
+
+    def _prop_label(self, p, view, pr, chosen):
+        s = view.scale
+        c = view.to_s(pr["x"], pr["y"])
         if s >= 18 or chosen:
             f = QFont(); f.setPixelSize(max(9, min(13, int(s * 0.27)))); f.setBold(True); p.setFont(f)
             fm = QFontMetricsF(f)
-            txt = f"{pr.get('name') or 'Block'} · {pr.get('h', 0):g} ft"
+            txt = f"{pr.get('name') or 'Shape'} · {pr.get('h', 0):g} ft"
             tw = fm.horizontalAdvance(txt) + 8
             box = QRectF(c.x() - tw / 2, c.y() - fm.height() / 2, tw, fm.height() + 1)
             p.save(); self.upright(p, view, c)
@@ -394,9 +531,19 @@ class Board:
             p.restore()
 
     def _light(self, p, view, lt, chosen):
-        """A light put down: a flame, its bright and dim reach (DM only)."""
+        """A light put down: a flame, its bright and dim reach (DM only); or
+        darkness: a black disc and its reach."""
         s = view.scale
         c = view.to_s(lt["x"], lt["y"])
+        if lt.get("dark"):
+            rr = lt.get("bright", 15) / M.SQUARE_FT * s
+            ring = QColor("#b197fc" if lt["dark"] == "magic" else "#868e96")
+            p.setBrush(Qt.NoBrush); p.setPen(QPen(ring, 1.4, Qt.DashLine)); p.drawEllipse(c, rr, rr)
+            r = max(5.0, s * 0.22)
+            p.setPen(QPen(QColor(SELECT) if chosen else ring, 2 if chosen else 1.4))
+            p.setBrush(QColor("#000000")); p.drawEllipse(c, r, r)
+            p.setPen(Qt.NoPen); p.setBrush(ring); p.drawEllipse(c + QPointF(r * 0.3, -r * 0.3), r * 0.35, r * 0.35)
+            return
         rb = lt.get("bright", 20) / M.SQUARE_FT * s
         rd = rb + lt.get("dim", 20) / M.SQUARE_FT * s
         p.setBrush(Qt.NoBrush)
@@ -406,6 +553,113 @@ class Board:
         p.setPen(QPen(QColor(SELECT if chosen else "#000000"), 2 if chosen else 1))
         p.setBrush(QColor(TURN)); p.drawEllipse(c, r, r)
         p.setPen(Qt.NoPen); p.setBrush(QColor("#e8590c")); p.drawEllipse(c, r * 0.45, r * 0.45)
+
+    def dark_cells(self, m, fid):
+        """The floor's squares in darkness (worked out again only when the
+        darkness or the walls change)."""
+        from dnd_app.core import dm_vision as V
+        srcs = V.dark_sources(m, fid)
+        if not srcs:
+            return {}
+        key = json.dumps([srcs, m["edges"].get(fid, {}), m.get("lines", {}).get(fid, []),
+                          [pr for pr in m.get("props", []) if pr.get("floor") == fid]], sort_keys=True, default=str)
+        hit = self._areas.get(("dark", fid))
+        if hit is None or hit[0] != key:
+            hit = (key, V.dark_cells(m, fid))
+            self._areas[("dark", fid)] = hit
+        return hit[1]
+
+    def _dark(self, p, view, m, fid, alphas):
+        """Darkness over the squares it fills: (magical, deep shadow) alpha."""
+        p.save(); p.setPen(Qt.NoPen)
+        for (x, y), kind in self.dark_cells(m, fid).items():
+            p.setBrush(QColor(4, 2, 10, alphas[0] if kind == "magic" else alphas[1]))
+            p.drawRect(QRectF(view.to_s(x, y), view.to_s(x + 1, y + 1)).adjusted(-0.3, -0.3, 0.3, 0.3))
+        p.restore()
+
+    def _mark(self, p, view, mk, chosen):
+        """Marked squares: tinted, edged round the outside (dashed when only
+        the DM sees them), with their sign, and the note if there is one."""
+        s = view.scale
+        _k, _name, colour, sign = M.mark_style(mk.get("kind"))
+        cells = set(M.mark_cells(mk))
+        if not cells:
+            return
+        col = QColor(colour)
+        fill = QColor(col); fill.setAlpha(70)
+        p.setPen(Qt.NoPen); p.setBrush(fill)
+        for x, y in cells:
+            p.drawRect(QRectF(view.to_s(x, y), view.to_s(x + 1, y + 1)))
+        edge = QColor(SELECT) if chosen else col
+        p.setPen(QPen(edge, max(1.5, s * 0.06), Qt.SolidLine if mk.get("who") == "all" else Qt.DashLine, Qt.FlatCap))
+        for x, y in cells:
+            if (x, y - 1) not in cells:
+                p.drawLine(view.to_s(x, y), view.to_s(x + 1, y))
+            if (x, y + 1) not in cells:
+                p.drawLine(view.to_s(x, y + 1), view.to_s(x + 1, y + 1))
+            if (x - 1, y) not in cells:
+                p.drawLine(view.to_s(x, y), view.to_s(x, y + 1))
+            if (x + 1, y) not in cells:
+                p.drawLine(view.to_s(x + 1, y), view.to_s(x + 1, y + 1))
+        # the sign in its first square (top, then left)
+        x, y = min(cells, key=lambda c: (c[1], c[0]))
+        c = view.to_s(x + 0.5, y + 0.5)
+        if s >= 12:
+            r = max(6.0, s * 0.22)
+            p.save(); self.upright(p, view, c)
+            p.setPen(QPen(QColor("#000000"), 1)); p.setBrush(col); p.drawEllipse(c, r, r)
+            f = QFont(); f.setPixelSize(max(8, int(r * 1.3))); f.setBold(True); p.setFont(f)
+            p.setPen(QColor("#000000" if QColor(colour).lightness() > 140 else "#ffffff"))
+            p.drawText(QRectF(c.x() - r, c.y() - r, r * 2, r * 2), Qt.AlignCenter, sign)
+            note = (mk.get("note") or "").strip()
+            if note and s >= 16:
+                f = QFont(); f.setPixelSize(max(9, min(13, int(s * 0.27)))); f.setBold(True); p.setFont(f)
+                fm = QFontMetricsF(f)
+                txt = fm.elidedText(note, Qt.ElideRight, s * 5)
+                tw = fm.horizontalAdvance(txt) + 8
+                box = QRectF(c.x() + r + 3, c.y() - fm.height() / 2, tw, fm.height() + 1)
+                p.setPen(Qt.NoPen); p.setBrush(QColor(0, 0, 0, 170)); p.drawRoundedRect(box, 3, 3)
+                p.setPen(QColor("#ffffff")); p.drawText(box, Qt.AlignCenter, txt)
+            p.restore()
+
+    def _twinkle(self, p, view, tw, chosen, phase=None):
+        """A glint: a four-pointed star. On the players' map (phase: seconds)
+        it pulses and turns, with small sparks round it."""
+        s = view.scale
+        c = view.to_s(tw["x"], tw["y"])
+        col = QColor(tw.get("colour") or M.TWINKLE_COLOURS[0])
+        p.save(); self.upright(p, view, c)
+        pulse = 1.0 if phase is None else 0.75 + 0.3 * math.sin(phase * 4.2)
+        turn = 0.0 if phase is None else phase * 40
+        R = max(8.0, s * 0.42) * pulse
+
+        def star(r, rot, alpha):
+            path = QPainterPath()
+            for i in range(8):
+                a = math.radians(rot + i * 45 - 90)
+                rad = r if i % 2 == 0 else r * 0.22
+                pt = c + QPointF(math.cos(a) * rad, math.sin(a) * rad)
+                path.moveTo(pt) if i == 0 else path.lineTo(pt)
+            path.closeSubpath()
+            g = QColor(col); g.setAlpha(alpha)
+            p.setBrush(g); p.drawPath(path)
+        glow = QColor(col); glow.setAlpha(55 if phase is None else int(40 + 50 * pulse))
+        p.setPen(Qt.NoPen); p.setBrush(glow); p.drawEllipse(c, R * 0.75, R * 0.75)
+        star(R, turn, 245)
+        if phase is not None:
+            for i in range(3):
+                a = math.radians(phase * 70 + i * 120)
+                k = 0.5 + 0.5 * math.sin(phase * 3 + i * 2.1)
+                pt = c + QPointF(math.cos(a) * R * 1.25, math.sin(a) * R * 1.25)
+                g = QColor(col); g.setAlpha(int(200 * k))
+                p.setBrush(g); p.drawEllipse(pt, max(1.5, R * 0.09), max(1.5, R * 0.09))
+        if chosen:
+            p.setPen(QPen(QColor(SELECT), 2, Qt.DashLine)); p.setBrush(Qt.NoBrush)
+            p.drawEllipse(c, R * 1.1, R * 1.1)
+        elif phase is None:
+            p.setPen(QPen(QColor(0, 0, 0, 160), 1)); p.setBrush(Qt.NoBrush)
+            p.drawEllipse(c, R * 0.75, R * 0.75)
+        p.restore()
 
     def _stairs(self, p, view, m, fid, st, chosen):
         s = view.scale
@@ -626,6 +880,7 @@ class MapCanvas(QWidget):
         if not self._fitted and self.width() > 100:
             self._fitted = True
             self.fit()
+        self.page.place_huds()
 
     def set_tool(self, tool):
         if self._trace and self.tool == "trace":
@@ -642,7 +897,7 @@ class MapCanvas(QWidget):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#07090c"))
         m = self.page.map()
-        if not m:
+        if not m or self.page.in_3d():
             return
         p.translate(self.ox, self.oy)
         p.rotate(self.rot)
@@ -661,7 +916,7 @@ class MapCanvas(QWidget):
         f = QFont(); f.setPixelSize(FS_SMALL); f.setBold(True); p.setFont(f)
         fm = QFontMetricsF(f)
         w = min(self.width() - 20, fm.horizontalAdvance(txt) + 24)
-        r = QRectF((self.width() - w) / 2, self.height() - fm.height() * 3 - 14, w, fm.height() * 3 + 4)
+        r = QRectF((self.width() - w) / 2, 62, w, fm.height() * 3 + 4)        # under the turn
         p.setPen(QPen(QColor(SELECT), 1)); p.setBrush(QColor(0, 0, 0, 215)); p.drawRoundedRect(r, 8, 8)
         p.setPen(QColor("#ffffff")); p.drawText(r.adjusted(12, 2, -12, -2), Qt.AlignCenter | Qt.TextWordWrap, txt)
 
@@ -697,9 +952,18 @@ class MapCanvas(QWidget):
             p.setPen(QPen(col, 1.5, Qt.DashLine)); p.setBrush(fill)
             p.drawRect(QRectF(self.to_s(x0, y0), self.to_s(x1, y1)))
         if self.tool == "light" and not d:
-            pre = self.page.light_preset()
-            self.board._light(p, self, {"x": math.floor(hx) + 0.5, "y": math.floor(hy) + 0.5,
-                                        "bright": pre[1], "dim": pre[2]}, True)
+            self.board._light(p, self, {**self.page.light_preset(), "x": math.floor(hx) + 0.5,
+                                        "y": math.floor(hy) + 0.5}, True)
+        if self.tool == "twinkle" and not d:
+            self.board._twinkle(p, self, {"x": round(hx * 2) / 2, "y": round(hy * 2) / 2,
+                                          "colour": self.page.twinkle_colour()}, True)
+        if self.tool == "mark" and not d or d and d.get("kind") == "mark":
+            n = self.page.mark_brush()
+            x0, y0 = math.floor(hx) - (n - 1) // 2, math.floor(hy) - (n - 1) // 2
+            kind = self.page.mark_kind()
+            col = QColor("#ff6b6b" if kind is None else M.mark_style(kind)[2])
+            p.setPen(QPen(col, 1.5, Qt.DashLine)); p.setBrush(Qt.NoBrush)
+            p.drawRect(QRectF(self.to_s(x0, y0), self.to_s(x0 + n, y0 + n)))
         if self.tool == "block" and not d:
             self.board._prop(p, self, self.page.prop_at_point(hx, hy), True)
         if d and d.get("kind") == "block":
@@ -828,6 +1092,9 @@ class MapCanvas(QWidget):
         for a in reversed(m["areas"]):
             if a.get("floor") == fid and math.hypot(ux - a["x"], uy - a["y"]) <= 0.45:
                 return ("area", a["id"])
+        for tw in reversed(m.get("twinkles", [])):
+            if tw.get("floor") == fid and math.hypot(ux - tw["x"], uy - tw["y"]) <= 0.4:
+                return ("twinkle", tw["id"])
         for lt in reversed(m.get("lights", [])):
             if lt.get("floor") == fid and math.hypot(ux - lt["x"], uy - lt["y"]) <= 0.35:
                 return ("light", lt["id"])
@@ -846,6 +1113,9 @@ class MapCanvas(QWidget):
         for st in reversed(M.stairs_on(m, fid)):
             if st["x"] <= ux <= st["x"] + st["w"] and st["y"] <= uy <= st["y"] + st["h"]:
                 return ("stairs", st["id"])
+        mk = M.mark_at(m, fid, ux, uy)
+        if mk is not None:
+            return ("mark", mk["id"])
         return None
 
     # ── the mouse ─────────────────────────────────────────────────────────
@@ -905,6 +1175,12 @@ class MapCanvas(QWidget):
             self._drag = {"kind": "fog", "start": (ux, uy)}
         elif t == "light":
             page.add_light(math.floor(ux) + 0.5, math.floor(uy) + 0.5)
+        elif t == "twinkle":
+            page.add_twinkle(round(ux * 2) / 2, round(uy * 2) / 2)
+        elif t == "mark":
+            page.push_undo()
+            self._drag = {"kind": "mark", "done": set(), "into": None}
+            self._mark_brush(ux, uy)
         elif t == "picture":
             img = page.floor_image()
             if img:
@@ -937,6 +1213,14 @@ class MapCanvas(QWidget):
             self._drag["done"] |= cells
             self.page.paint_ground(cells)
 
+    def _mark_brush(self, ux, uy):
+        n = self.page.mark_brush()
+        x0, y0 = math.floor(ux) - (n - 1) // 2, math.floor(uy) - (n - 1) // 2
+        cells = {(x, y) for x in range(x0, x0 + n) for y in range(y0, y0 + n)} - self._drag["done"]
+        if cells:
+            self._drag["done"] |= cells
+            self._drag["into"] = self.page.paint_mark(cells, self._drag["into"])
+
     def _start_move(self, ux, uy):
         page = self.page
         m = page.map()
@@ -946,7 +1230,9 @@ class MapCanvas(QWidget):
             obj = page.find(kind, i)
             if obj is not None and kind == "line":
                 orig[i] = M.clone(obj["pts"])
-            elif obj is not None and kind in ("piece", "area", "stairs", "light", "prop"):
+            elif obj is not None and kind == "mark":
+                orig[i] = M.mark_cells(obj)
+            elif obj is not None and kind in ("piece", "area", "stairs", "light", "prop", "twinkle"):
                 orig[i] = (obj["x"], obj["y"])
                 if kind == "piece" and lead is None:
                     lead = obj
@@ -978,6 +1264,8 @@ class MapCanvas(QWidget):
         d = self._drag
         if d and d["kind"] == "brush":
             self._brush(ux, uy)
+        if d and d["kind"] == "mark":
+            self._mark_brush(ux, uy)
         if d and d["kind"] == "picture":
             img = self.page.floor_image()
             if img:
@@ -996,6 +1284,9 @@ class MapCanvas(QWidget):
                     if obj is not None and i in d["orig_xy"]:
                         if kind == "line":
                             obj["pts"] = [[px + dx, py + dy] for px, py in d["orig_xy"][i]]
+                            continue
+                        if kind == "mark":
+                            obj["cells"] = [f"{cx + dx},{cy + dy}" for cx, cy in d["orig_xy"][i]]
                             continue
                         ox, oy = d["orig_xy"][i]
                         obj["x"], obj["y"] = ox + dx, oy + dy
@@ -1028,7 +1319,7 @@ class MapCanvas(QWidget):
         if not d or e.button() != Qt.LeftButton:
             return
         k = d["kind"]
-        if k == "brush":
+        if k in ("brush", "mark"):
             page.changed()
         elif k == "fog":
             page.fog_box(self._cell_rect(d["start"], (ux, uy)))
@@ -1140,7 +1431,8 @@ class MapCanvas(QWidget):
             acts = {Qt.Key_C: page.copy, Qt.Key_V: page.paste, Qt.Key_X: page.cut, Qt.Key_D: page.duplicate,
                     Qt.Key_Z: page.redo if mods & Qt.ShiftModifier else page.undo, Qt.Key_Y: page.redo,
                     Qt.Key_A: page.select_all, Qt.Key_Return: page.players.publish,
-                    Qt.Key_Enter: page.players.publish}
+                    Qt.Key_Enter: page.players.publish,
+                    Qt.Key_3: lambda: page.set_3d(not page.in_3d()) if page._3d_btn.isEnabled() else None}
             if key in acts:
                 acts[key](); return
             super().keyPressEvent(e); return
@@ -1171,7 +1463,8 @@ class MapCanvas(QWidget):
             page.nudge(*arrows[key]); return
         letters = {Qt.Key_V: "select", Qt.Key_B: "room", Qt.Key_F: "ground", Qt.Key_W: "wall",
                    Qt.Key_T: "trace", Qt.Key_G: "tree", Qt.Key_K: "block", Qt.Key_O: "door", Qt.Key_S: "stairs",
-                   Qt.Key_A: "area", Qt.Key_L: "light", Qt.Key_H: "fog", Qt.Key_E: "erase"}
+                   Qt.Key_A: "area", Qt.Key_L: "light", Qt.Key_H: "fog", Qt.Key_M: "mark", Qt.Key_N: "twinkle",
+                   Qt.Key_E: "erase"}
         if key in letters:
             page.pick_tool(letters[key]); return
         if key == Qt.Key_PageUp:
@@ -1202,6 +1495,85 @@ class MapCanvas(QWidget):
                                       math.floor(ux), math.floor(uy))
         e.acceptProposedAction()
         self.setFocus()
+
+
+def floor_tag(f) -> str:
+    """A floor's short name on its button: G for the ground, 1, 2 up, B, B2 down."""
+    lv = f.get("level", 0)
+    return "G" if lv == 0 else str(lv) if lv > 0 else ("B" if lv == -1 else f"B{-lv}")
+
+
+class RibbonButton(QToolButton):
+    """A tool on the ribbon: its icon over its name, its key in the corner."""
+
+    def __init__(self, icon, text, key="", width=64, icon_colour=None, parent=None):
+        super().__init__(parent)
+        f = QFont(); f.setPixelSize(FS_SMALL); f.setBold(True)
+        width = max(width, round(QFontMetricsF(f).horizontalAdvance(text)) + 18)   # its name fits
+        self.key, self.full_w = key, width
+        self.setText(text)
+        self.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        _icons.set_button_icon(self, icon, 22, icon_colour)
+        self.setFixedSize(width, 54)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAccessibleName(text)
+
+    def set_compact(self, on):
+        self.setToolButtonStyle(Qt.ToolButtonIconOnly if on else Qt.ToolButtonTextUnderIcon)
+        self.setFixedSize(44 if on else self.full_w, 54)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.key:
+            p = QPainter(self)
+            f = QFont(); f.setPixelSize(FS_TINY); f.setBold(True); p.setFont(f)
+            p.setPen(QColor(TEXT3))
+            p.drawText(QRectF(self.rect()).adjusted(0, 3, -5, 0), Qt.AlignTop | Qt.AlignRight, self.key)
+            p.end()
+
+
+class TurnDelegate(QStyledItemDelegate):
+    """A row of the turn order: initiative, the piece, the name and where
+    it is, and its hit points as a short bar."""
+
+    def sizeHint(self, option, index):
+        return QSize(200, 34)
+
+    def paint(self, p, option, index):
+        info = index.data(Qt.UserRole + 1) or {}
+        r = QRectF(option.rect).adjusted(1, 1, -1, -1)
+        p.save(); p.setRenderHint(QPainter.Antialiasing)
+        if option.state & QStyle.State_Selected:
+            p.setPen(Qt.NoPen); p.setBrush(QColor(qa(TEAL, 0x40))); p.drawRoundedRect(r, 5, 5)
+        if info.get("now"):
+            p.setPen(QPen(QColor(GOLD), 1)); p.setBrush(QColor(qa(GOLD, 0x26))); p.drawRoundedRect(r, 5, 5)
+        f = QFont(); f.setPixelSize(FS_SMALL); f.setBold(True); p.setFont(f)
+        init = info.get("init")
+        p.setPen(QColor(TEXT3))
+        p.drawText(QRectF(r.left() + 2, r.top(), 20, r.height()), Qt.AlignVCenter | Qt.AlignRight,
+                   "" if init is None else str(init))
+        icon = index.data(Qt.DecorationRole)
+        if icon is not None:
+            icon.paint(p, QRectF(r.left() + 28, r.top() + 4, 24, 24).toRect())
+        hp, mx = info.get("hp"), info.get("mx") or 0
+        right = r.right() - 4
+        if hp is not None and mx:
+            f2 = QFont(); f2.setPixelSize(FS_TINY); p.setFont(f2)
+            p.setPen(QColor(TEXT2))
+            txt = "Down" if hp <= 0 else f"{hp}/{mx}"
+            p.drawText(QRectF(right - 38, r.top(), 38, r.height()), Qt.AlignVCenter | Qt.AlignRight, txt)
+            bar = QRectF(right - 86, r.center().y() - 3, 44, 6)
+            p.setPen(Qt.NoPen); p.setBrush(QColor(SURF3)); p.drawRoundedRect(bar, 3, 3)
+            frac = max(0.0, min(1.0, hp / mx))
+            p.setBrush(QColor(GREEN if frac > 0.5 else AMBER if frac > 0 else CRIMSON))
+            p.drawRoundedRect(QRectF(bar.left(), bar.top(), bar.width() * frac, 6), 3, 3)
+            right -= 92
+        p.setFont(f); f.setBold(False); p.setFont(f)
+        p.setPen(QColor(TEXT2 if info.get("placed") else TEXT))
+        fm = QFontMetricsF(f)
+        name = fm.elidedText(index.data(Qt.DisplayRole) or "", Qt.ElideRight, right - (r.left() + 58))
+        p.drawText(QRectF(r.left() + 58, r.top(), right - (r.left() + 58), r.height()), Qt.AlignVCenter, name)
+        p.restore()
 
 
 class PieceList(QListWidget):
@@ -1255,24 +1627,24 @@ class MapPage(QWidget):
         self._rolls = {}            # which of the right panel's sections are open
         from dnd_app.ui_desktop.dm_players import PlayersLink
         self.players = PlayersLink(self)
+        self._compact = False
+        self.view3d = None          # the 3D view, once asked for
+        self._3d = False
+        self._eyes3d = False        # 3D: what the selected piece sees
+        self._low_walls = False
+        self._drag3d = None
+        self._build_tool_options()
         root = QVBoxLayout(self); root.setContentsMargins(12, 10, 12, 12); root.setSpacing(8)
-        root.addLayout(self._build_top())
+        root.addWidget(self._build_ribbon())
         body = QHBoxLayout(); body.setSpacing(10)
-        body.addWidget(self._build_left())
         self.canvas = MapCanvas(self)
         frame = QFrame(); frame.setObjectName("dmMapFrame")
         frame.setStyleSheet(f"QFrame#dmMapFrame{{background:#07090c;border:1px solid {BORDER};border-radius:8px;}}")
         fl = QVBoxLayout(frame); fl.setContentsMargins(1, 1, 1, 1); fl.addWidget(self.canvas)
         body.addWidget(frame, 1)
-        self._inspector_host = QScrollArea(); self._inspector_host.setWidgetResizable(True)
-        self._inspector_host.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._inspector_host.setFixedWidth(300)
-        self._inspector_host.setObjectName("dmInspector")
-        self._inspector_host.setStyleSheet(f"QScrollArea#dmInspector{{background:{SURF};border:1px solid {BORDER};"
-                                           f"border-radius:10px;}} QScrollArea#dmInspector > QWidget > QWidget"
-                                           f"{{background:{SURF};}} QLabel{{border:none;background:transparent;}}")
-        body.addWidget(self._inspector_host)
+        body.addWidget(self._build_side())
         root.addLayout(body, 1)
+        self._build_huds()
         self.pick_tool("select")
         self.refresh()
         self.players_state()
@@ -1310,7 +1682,7 @@ class MapPage(QWidget):
             turn = ("pc", cur["key"]) if cur.get("kind") == "pc" else ("entry", cur["id"])
         ctx = {"m": self.map(), "fid": self.fid(), "entry": self.entry, "record": self.record,
                "char": self.screen._char, "stats": self.screen._stats, "sel": self.sel, "turn": turn,
-               "lights": True}
+               "lights": True, "marks": "all", "dark_fill": (150, 90)}
         snap = self.players.snap
         if self.players.preview and snap is not None and snap.map_id == self.map()["id"] and snap.fid == self.fid():
             from dnd_app.ui_desktop.dm_players import paint_fog
@@ -1323,8 +1695,8 @@ class MapPage(QWidget):
             return next((o for o in m.get("lines", {}).get(self.fid(), []) if o["id"] == i), None)
         if kind == "light":
             return next((o for o in m.get("lights", []) if o["id"] == i), None)
-        if kind == "prop":
-            return next((o for o in m.get("props", []) if o["id"] == i), None)
+        if kind in ("prop", "mark", "twinkle"):
+            return next((o for o in m.get(kind + "s", []) if o["id"] == i), None)
         key = {"piece": "pieces", "area": "areas", "stairs": "stairs"}.get(kind)
         if key:
             return next((o for o in m[key] if o["id"] == i), None)
@@ -1375,7 +1747,10 @@ class MapPage(QWidget):
         self._fill_top()
         self._fill_pieces()
         self._fill_inspector()
+        self._fill_map_tab()
         self.canvas.update()
+        if self._3d and self.view3d is not None:
+            self.view3d.refresh()
         self.players.dirty()
 
     def _prune(self):
@@ -1388,72 +1763,441 @@ class MapPage(QWidget):
                            if (p.get("entry") in ids) or (p.get("pc") and p["pc"] in keys)]
         self.sel = {s for s in self.sel if s[0] != "piece" or self.find(*s) is not None}
 
-    # ── the bar along the top ─────────────────────────────────────────────
-    def _build_top(self):
-        row = QHBoxLayout(); row.setSpacing(6)
+    # ── the ribbon along the top ──────────────────────────────────────────
+    # The map picker, every tool in its group with its key, and the players'
+    # window at the end. On a narrow screen the tools show only their icons.
+    def _build_ribbon(self):
+        f = QFrame(); f.setObjectName("dmRibbon")
+        f.setStyleSheet(f"QFrame#dmRibbon{{background:{SURF};border:1px solid {BORDER};border-radius:10px;}}"
+                        f"QLabel{{border:none;background:transparent;}}")
+        lay = QHBoxLayout(f); lay.setContentsMargins(10, 6, 10, 6); lay.setSpacing(4)
+        self._ribbon_btns = []
+        # the map: which one, and a menu: new / rename / delete
+        col = QVBoxLayout(); col.setSpacing(1)
+        r = QHBoxLayout(); r.setSpacing(4)
         self._map_box = QComboBox(); self._map_box.setObjectName("dmMapBox")
-        self._map_box.setMinimumWidth(170)
+        self._map_box.setFixedWidth(176)
         self._map_box.setAccessibleName("Map")
+        self._map_box.setToolTip("Which map")
         self._map_box.activated.connect(self._pick_map)
-        row.addWidget(_h("Map", TEXT2, FS_SMALL, wrap=False))
-        row.addWidget(self._map_box)
-        for icon, tip, fn in (("file", "New map", self._new_map), ("pencil", "Rename or resize this map", self._edit_map),
-                              ("trash", "Delete this map", self._delete_map)):
-            b = _btn("", TEAL if icon != "trash" else CRIMSON, variant="ghost", width=32, height=32, min_height0=True,
-                     border_alpha=0x55, text_color=TEXT2)
-            _icons.set_button_icon(b, icon, 16)
-            b.setToolTip(tip); b.setAccessibleName(tip); b.clicked.connect(fn)
-            row.addWidget(b)
-        row.addSpacing(14)
-        row.addWidget(_h("Floor", TEXT2, FS_SMALL, wrap=False))
-        self._floors_row = QHBoxLayout(); self._floors_row.setSpacing(4)
-        row.addLayout(self._floors_row)
-        addf = _btn("Add floor", TEAL, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
-        addf.setToolTip("Another storey, or a cellar: Page Up and Page Down go between them")
-        addf.clicked.connect(self._add_floor)
-        row.addWidget(addf)
-        self._turn = _h("", TEXT, FS_BODY, True, wrap=False)
-        self._turn.setObjectName("dmMapTurn")
-        self._turn.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)     # gives way on a narrow screen
-        self._turn.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        row.addWidget(self._turn, 1)
-        nxt = _btn("Next turn", GOLD, variant="cta", height=32, min_height0=True, font_size=FS_SMALL,
-                   text_color=GOLD2, hover_text=on_fill(GOLD))
-        nxt.setToolTip("Next turn  (Ctrl+Right)")
-        nxt.clicked.connect(self.screen._next)
-        row.addWidget(nxt)
-        fit = _btn("Fit map", SURF2, variant="neutral", height=32, min_height0=True, font_size=FS_SMALL)
-        fit.setToolTip("The whole map in view, turned straight")
-        fit.clicked.connect(lambda: self.canvas.fit())
-        row.addWidget(fit)
-        row.addSpacing(12)
-        # the players' window: open it, show them this, and how they see it
-        self._pw_btn = _btn("Players' window", PURPLE, variant="chip", height=32, min_height0=True,
-                            font_size=FS_SMALL)
+        r.addWidget(self._map_box)
+        more = _btn("", TEAL, variant="ghost", width=32, height=32, min_height0=True, border_alpha=0x55,
+                    text_color=TEXT2)
+        more.setFixedSize(32, 32)
+        _icons.set_button_icon(more, "chevron_down", 16)
+        more.setToolTip("New map, rename or resize, delete"); more.setAccessibleName("Map menu")
+        more.setObjectName("dmMapMenu")
+
+        def map_menu():
+            menu = QMenu(self)
+            for icon, text, fn in (("file", "New map…", self._new_map), ("pencil", "Rename or resize…", self._edit_map),
+                                   ("trash", "Delete this map…", self._delete_map)):
+                a = menu.addAction(_icons.icon(icon, 16), text); a.triggered.connect(fn)
+            menu.exec(more.mapToGlobal(more.rect().bottomLeft()))
+        more.clicked.connect(map_menu)
+        r.addWidget(more, 0, Qt.AlignVCenter)
+        col.addLayout(r, 1)
+        cap = _h("MAP", TEXT3, FS_TINY, True, wrap=False); cap.setAlignment(Qt.AlignCenter)
+        col.addWidget(cap)
+        lay.addLayout(col)
+        self._tool_btns = {}
+        tools = {t[0]: t for t in TOOLS}
+        style = (f"QToolButton{{background:transparent;border:1px solid transparent;border-radius:8px;color:{TEXT2};"
+                 f"font-size:{FS_SMALL}px;font-weight:700;padding:3px 0 2px 0;}}"
+                 f"QToolButton:hover{{border-color:{IND2};color:{TEXT};}}"
+                 f"QToolButton:checked{{background:{qa(TEAL, 0x40)};border-color:{TEAL};color:{TEXT};}}")
+        for caption, keys in TOOL_GROUPS:
+            lay.addWidget(self._ribbon_sep())
+            g = QVBoxLayout(); g.setSpacing(1)
+            row = QHBoxLayout(); row.setSpacing(2)
+            for key in keys:
+                _k, name, letter, tip = tools[key]
+                b = RibbonButton(TOOL_ICONS[key], name, letter, 74 if len(name) > 7 else 60)
+                b.setObjectName(f"dmTool_{key}")
+                b.setCheckable(True)
+                b.setToolTip(f"{name}  ({letter})\n{tip}")
+                b.setStyleSheet(style)
+                b.clicked.connect(lambda _c=False, k=key: self.pick_tool(k))
+                row.addWidget(b)
+                self._tool_btns[key] = b
+                self._ribbon_btns.append(b)
+            g.addLayout(row)
+            cap = _h(caption or " ", TEXT3, FS_TINY, True, wrap=False)
+            cap.setAlignment(Qt.AlignCenter)
+            g.addWidget(cap)
+            lay.addLayout(g)
+        lay.addStretch(1)
+        lay.addWidget(self._ribbon_sep())
+        # the players' window
+        g = QVBoxLayout(); g.setSpacing(1)
+        row = QHBoxLayout(); row.setSpacing(4)
+        self._pw_btn = RibbonButton("screen", "Players' window", "", 114, PURP2)
         self._pw_btn.setObjectName("dmPlayersOpen")
-        _icons.set_button_icon(self._pw_btn, "orb", 16)
+        self._pw_btn.setCheckable(True)
+        self._pw_btn.setStyleSheet(style)
         self._pw_btn.setToolTip("Open the map the players see, on a second screen or a TV")
-        self._pw_btn.clicked.connect(self.players.open)
-        row.addWidget(self._pw_btn)
-        self._show_btn = _btn("Show players", GOLD, variant="cta", height=32, min_height0=True,
-                              font_size=FS_SMALL, text_color=GOLD2, hover_text=on_fill(GOLD))
+        self._pw_btn.clicked.connect(lambda: (self.players.open(), self.players_state()))
+        self._show_btn = RibbonButton("eye", "Show players", "", 112, GOLD2)
         self._show_btn.setObjectName("dmShowPlayers")
+        self._show_btn.setStyleSheet(
+            f"QToolButton{{background:{qa(GOLD, 0x33)};border:1px solid {GOLD};border-radius:8px;color:{GOLD2};"
+            f"font-size:{FS_SMALL}px;font-weight:800;padding:3px 0 2px 0;}}"
+            f"QToolButton:hover{{background:{qa(GOLD, 0x55)};}}"
+            f"QToolButton:disabled{{background:transparent;border-color:{BORDER};color:{TEXT2};}}")
         self._show_btn.setToolTip("Show the players what your map shows now: what you moved, put down or "
                                   "cast since last time  (Ctrl+Enter)")
         self._show_btn.clicked.connect(self.players.publish)
-        row.addWidget(self._show_btn)
-        opts = _btn("", SURF2, variant="neutral", width=32, height=32, min_height0=True)
-        _icons.set_button_icon(opts, "settings", 16)
-        opts.setToolTip("How the players see the map"); opts.setAccessibleName("How the players see the map")
+        opts = RibbonButton("sliders", "How they see", "", 98)
+        opts.setObjectName("dmPlayersOptions")
+        opts.setStyleSheet(style)
+        opts.setToolTip("How the players see the map: live, whose eyes, their fog")
         opts.clicked.connect(lambda: self._players_menu(opts))
-        row.addWidget(opts)
-        return row
+        for b in (self._pw_btn, self._show_btn, opts):
+            row.addWidget(b)
+        self._ribbon_btns += [self._pw_btn, opts]
+        g.addLayout(row)
+        cap = _h("PLAYERS", TEXT3, FS_TINY, True, wrap=False); cap.setAlignment(Qt.AlignCenter)
+        g.addWidget(cap)
+        lay.addLayout(g)
+        # it doesn't hold the window wide: narrower, its tools lose their names
+        lay.setSizeConstraint(QLayout.SetNoConstraint)
+        f.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        f.setFixedHeight(lay.sizeHint().height())
+        self._ribbon = f
+        return f
+
+    def _ribbon_sep(self):
+        sep = QFrame(); sep.setFixedWidth(1)
+        sep.setStyleSheet(f"background:{BORDER};border:none;")
+        sep.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        return sep
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        # too narrow for the tools' names: their icons only (the name's in the tip)
+        if not hasattr(self, "_ribbon_full"):
+            self._ribbon_full = self._ribbon.layout().sizeHint().width()
+        compact = self.width() - 24 < self._ribbon_full
+        if compact != self._compact:
+            self._compact = compact
+            for b in self._ribbon_btns:
+                b.set_compact(compact)
+            self._map_box.setFixedWidth(130 if compact else 176)
+
+    # ── over the map: the turn, the floors, the view ──────────────────────
+    def _hud(self, name):
+        f = QFrame(self.canvas); f.setObjectName(name)
+        f.setStyleSheet(f"QFrame#{name}{{background:{qa(SURF, 0xe8)};border:1px solid {BORDER};border-radius:10px;}}"
+                        f"QLabel{{border:none;background:transparent;}}")
+        return f
+
+    def _build_huds(self):
+        # the turn, at the top
+        self._hud_turn = self._hud("dmHudTurn")
+        tl = QHBoxLayout(self._hud_turn); tl.setContentsMargins(12, 4, 4, 4); tl.setSpacing(8)
+        self._turn = _h("", TEXT, FS_BODY, True, wrap=False); self._turn.setObjectName("dmMapTurn")
+        tl.addWidget(self._turn)
+        back = _btn("", SURF2, variant="neutral", width=32, height=32, min_height0=True)
+        _icons.set_button_icon(back, "arrow_left", 16)
+        back.setToolTip("Back a turn"); back.setAccessibleName("Back a turn")
+        back.clicked.connect(self.screen._prev)
+        tl.addWidget(back)
+        self._back_hud = back
+        self._next_hud = _btn("Next turn", GOLD, variant="cta", height=32, min_height0=True, font_size=FS_SMALL,
+                              text_color=GOLD2, hover_text=on_fill(GOLD))
+        self._next_hud.setToolTip("Next turn  (Ctrl+Right)")
+        self._next_hud.clicked.connect(self.screen._next)
+        tl.addWidget(self._next_hud)
+        # the floors, bottom left: the top storey at the top
+        self._hud_floors = self._hud("dmHudFloors")
+        fl = QVBoxLayout(self._hud_floors); fl.setContentsMargins(5, 5, 5, 5); fl.setSpacing(4)
+        cap = _h("Floor", TEXT2, FS_SMALL, True, wrap=False); cap.setAlignment(Qt.AlignCenter)
+        fl.addWidget(cap)
+        self._floors_box = QVBoxLayout(); self._floors_box.setSpacing(4)
+        fl.addLayout(self._floors_box)
+        addf = _btn("", TEAL, variant="ghost", width=44, height=32, min_height0=True, border_alpha=0x88)
+        addf.setFixedSize(44, 32)
+        _icons.set_button_icon(addf, "plus", 16)
+        addf.setToolTip("Add a floor: a storey above, or a cellar"); addf.setAccessibleName("Add a floor")
+        addf.clicked.connect(self._add_floor)
+        fl.addWidget(addf)
+        # the view, bottom right
+        self._hud_view = self._hud("dmHudView")
+        vl = QHBoxLayout(self._hud_view); vl.setContentsMargins(4, 4, 4, 4); vl.setSpacing(4)
+        # in 3D: what a piece sees, and walls cut low to see over
+        self._3d_btns = []
+        for icon, tip, fn in (("eye", "Through its eyes: what the selected creature can see from where it "
+                                      "stands (its darkvision too)", self._toggle_eyes),
+                              ("map_wall", "Low walls, to see into the rooms", self._toggle_low_walls)):
+            b = _btn("", SURF2, variant="neutral", width=32, height=32, min_height0=True)
+            _icons.set_button_icon(b, icon, 16)
+            b.setCheckable(True)
+            b.setStyleSheet(b.styleSheet() + f"QPushButton:checked{{background:{qa(TEAL, 0x55)};"
+                                              f"border-color:{TEAL};}}")
+            b.setToolTip(tip); b.setAccessibleName(tip.split(":")[0].split(",")[0]); b.clicked.connect(fn)
+            b.setVisible(False)
+            vl.addWidget(b); self._3d_btns.append(b)
+        for icon, tip, fn in (("fit", "Fit the map in view, turned straight", self._fit_view),
+                              ("pencil", "Rename or resize this map", self._edit_map),
+                              ("picture", "A picture under this floor", self._picture_button)):
+            b = _btn("", SURF2, variant="neutral", width=32, height=32, min_height0=True)
+            _icons.set_button_icon(b, icon, 16)
+            b.setToolTip(tip); b.setAccessibleName(tip); b.clicked.connect(fn)
+            vl.addWidget(b)
+        from dnd_app.ui_desktop import map_3d
+        self._3d_btn = _btn("3D", TEAL, variant="chip", width=44, height=32, min_height0=True, font_size=FS_SMALL)
+        self._3d_btn.setCheckable(True)
+        self._3d_btn.setObjectName("dm3dButton")
+        self._3d_btn.setStyleSheet(self._3d_btn.styleSheet() + f"QPushButton:checked{{background:{TEAL};"
+                                                                f"color:{on_fill(TEAL)};}}")
+        if map_3d.available():
+            self._3d_btn.setToolTip("See the map in 3D  (Ctrl+3)\nMiddle-drag turns it, right-drag moves it, "
+                                    "the wheel zooms; drag a piece to move it")
+        else:
+            self._3d_btn.setEnabled(False)
+            self._3d_btn.setToolTip(map_3d.why_not() + " The map stays 2D.")
+        self._3d_btn.setAccessibleName("3D view")
+        self._3d_btn.clicked.connect(lambda on: self.set_3d(on))
+        vl.addWidget(self._3d_btn)
+
+    def place_huds(self):
+        if not hasattr(self, "_hud_view"):
+            return
+        w, h = self.canvas.width(), self.canvas.height()
+        if self.view3d is not None:
+            self.view3d.setGeometry(0, 0, w, h)
+        for hud in (self._hud_turn, self._hud_floors, self._hud_view):
+            for child in hud.findChildren(QWidget, options=Qt.FindDirectChildrenOnly):
+                if child.isHidden() and not child.testAttribute(Qt.WA_WState_ExplicitShowHide):
+                    child.show()             # (just put in: Qt would show it later)
+            hud.layout().activate()
+            hud.adjustSize()
+        self._hud_turn.move(max(10, (w - self._hud_turn.width()) // 2), 10)
+        self._hud_floors.move(10, max(10, h - self._hud_floors.height() - 10))
+        self._hud_view.move(max(10, w - self._hud_view.width() - 10), max(10, h - self._hud_view.height() - 10))
+        for hud in (self._hud_turn, self._hud_floors, self._hud_view):
+            hud.raise_()
+
+    def _picture_button(self):
+        if self.floor_image():
+            self._side.setCurrentIndex(2)          # its settings are on the Map tab
+        else:
+            self.add_picture()
+
+    # ── the right: what's selected or the tool's settings, the turn order, the map ──
+    def _build_side(self):
+        tabs = QTabWidget(); tabs.setObjectName("dmSideTabs")
+        tabs.setFixedWidth(340)
+        tabs.setDocumentMode(True)
+        bar = tabs.tabBar()
+        bar.setExpanding(True); bar.setUsesScrollButtons(False); bar.setElideMode(Qt.ElideRight)
+        host_style = (f"QScrollArea{{background:{SURF};border:none;}} QScrollArea > QWidget > QWidget"
+                      f"{{background:{SURF};}} QLabel{{border:none;background:transparent;}}")
+        self._inspector_host = QScrollArea(); self._inspector_host.setWidgetResizable(True)
+        self._inspector_host.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._inspector_host.setObjectName("dmInspector")
+        self._inspector_host.setStyleSheet(host_style)
+        tabs.addTab(self._inspector_host, "Selected")
+        # the fight's order, to drag onto the map
+        turn = QWidget(); turn.setObjectName("dmTurnTab")
+        turn.setStyleSheet(f"QWidget#dmTurnTab{{background:{SURF};}} QLabel{{border:none;background:transparent;}}"
+                           f"QListWidget{{background:{BG};border:1px solid {BORDER};border-radius:6px;color:{TEXT};"
+                           f"font-size:{FS_SMALL}px;outline:none;}}")
+        tlay = QVBoxLayout(turn); tlay.setContentsMargins(12, 12, 12, 12); tlay.setSpacing(8)
+        r = QHBoxLayout()
+        r.addWidget(_icons.icon_header("pawn", _h("TURN ORDER", GOLD2, FS_SMALL, True, wrap=False)))
+        r.addStretch(1)
+        self._round_lbl = _h("", TEXT2, FS_SMALL, True, wrap=False)
+        r.addWidget(self._round_lbl)
+        tlay.addLayout(r)
+        tlay.addWidget(_h("Drag onto the map. Double-click to place it, or to find it.", TEXT2, FS_SMALL))
+        self._pieces = PieceList(self)
+        self._pieces.setIconSize(QPixmap(24, 24).size())
+        self._pieces.setItemDelegate(TurnDelegate(self._pieces))
+        tlay.addWidget(self._pieces, 1)
+        row = QHBoxLayout(); row.setSpacing(6)
+        for text, ally, tip in (("Add monster", False, "From the Bestiary  (Ctrl+M)"),
+                                ("Add summon", True, "A creature on the party's side: green")):
+            b = _btn(text, GREEN if ally else CRIMSON, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
+            _icons.set_button_icon(b, "plus", 14, GREEN if ally else CRIMSON)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _c=False, a=ally: self.screen._add_monster(ally=a))
+            row.addWidget(b)
+        tlay.addLayout(row)
+        tabs.addTab(turn, "Turn order")
+        self._map_host = QScrollArea(); self._map_host.setWidgetResizable(True)
+        self._map_host.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._map_host.setObjectName("dmMapTab")
+        self._map_host.setStyleSheet(host_style)
+        tabs.addTab(self._map_host, "Map")
+        _icons.set_tab_icon(tabs, turn, "pawn")
+        _icons.set_tab_icon(tabs, self._map_host, "map")
+        self._side = tabs
+        return tabs
+
+    # ── 3D ────────────────────────────────────────────────────────────────
+    def in_3d(self):
+        return self._3d and self.view3d is not None
+
+    def lost_3d(self):
+        """The 3D view stopped working (map_3d): 2D from here on, and the 3D button says why."""
+        from dnd_app.ui_desktop import map_3d
+        self.set_3d(False)
+        if self.view3d is not None:
+            self.view3d.deleteLater()
+            self.view3d = None
+        self._3d_btn.setEnabled(False)
+        self._3d_btn.setToolTip(map_3d.why_not() + " The map stays 2D.")
+
+    def set_3d(self, on):
+        from dnd_app.ui_desktop import map_3d
+        on = bool(on)
+        if on and self.view3d is None:
+            self.view3d = map_3d.make_view(self, self.canvas)
+            if self.view3d is None:
+                from dnd_app.ui_desktop.popups import Tell
+                self._3d_btn.setEnabled(False)
+                self._3d_btn.setToolTip(map_3d.why_not() + " The map stays 2D.")
+                Tell.information(self, "3D", map_3d.why_not() + " The map stays 2D.")
+                on = False
+            else:
+                self.view3d.set_back("#07090c")
+        if on and self.canvas.tool != "select":
+            self.pick_tool("select")
+        self._3d = on
+        self._3d_btn.setChecked(on)
+        for b in self._3d_btns:
+            b.setVisible(on)
+        if self.view3d is not None:
+            self.view3d.setVisible(on)
+            if on:
+                self.place_huds()
+                self.view3d.rebuild()
+                self.view3d.setFocus()
+        self.place_huds()
+        self.canvas.update()
+        if not on:
+            self.canvas.setFocus()
+
+    def _fit_view(self):
+        if self.in_3d():
+            self.view3d.fit()
+        else:
+            self.canvas.fit()
+
+    def _toggle_eyes(self, on):
+        self._eyes3d = bool(on)
+        self.view3d.refresh()
+
+    def _toggle_low_walls(self, on):
+        self._low_walls = bool(on)
+        self.view3d.refresh()
+
+    def eyes_of(self, pc):
+        """(x, y, darkvision ft) for a piece's eyes."""
+        cx, cy = M.piece_centre(pc)
+        if pc.get("pc"):
+            return cx, cy, int((self.screen._stats(pc["pc"]) or {}).get("darkvision") or 0)
+        from dnd_app.ui_desktop.map_3d import darkvision_of
+        e = self.entry(pc.get("entry")) or {}
+        return cx, cy, darkvision_of(e.get("creature"))
+
+    def scene_3d(self):
+        from dnd_app.core import dm_mesh as D
+        from dnd_app.core import dm_vision as V
+        m, fid = self.map(), self.fid()
+        if not m:
+            return None
+        ctx = self.ctx()
+        seen = None
+        pieces = self._selected("piece")
+        if self._eyes3d and len(pieces) == 1 and pieces[0].get("floor") == fid:
+            seen = V.visible(m, fid, [self.eyes_of(pieces[0])])
+        board = self.canvas.board
+        sc = D.build(m, fid, area_cells=lambda a: board.area_cells(m, a), seen=seen,
+                     low_walls=self._low_walls, dm=True, sel=self.sel, turn=ctx["turn"],
+                     record=self.record, entry=self.entry, stats=self.screen._stats,
+                     darkness=board.dark_cells(m, fid))
+        sc["map_id"] = m["id"]
+        sc["floor_y"] = D.floor_y(m, fid)
+        img = sc.get("picture")
+        if img and self.picture_size() is not None:
+            pix = board.image(img.get("file"))
+            qimg = pix.toImage() if pix is not None else None
+            if qimg is not None and max(qimg.width(), qimg.height()) > 2048:
+                qimg = qimg.scaled(2048, 2048, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            if qimg is not None:
+                w, h = self.picture_size()
+                sc["picture_image"] = qimg
+                sc["picture_key"] = img.get("file")
+                sc["picture_rect"] = (img.get("x", 0), img.get("y", 0), w, h)
+        return sc
+
+    def portrait_image(self, key):
+        from dnd_app.ui_desktop.map_3d import portrait_disc
+        char = self.screen._char(key) or {"name": key}
+        return portrait_disc(char, self.canvas.board.picture(char))
+
+    def clicked_3d(self, x, y, mods):
+        ctrl = bool(mods & Qt.ControlModifier)
+        hit = self.canvas.hit(x, y) if x >= 0 else None
+        if ctrl:
+            if hit:
+                self.toggle_select(hit)
+        else:
+            self.set_selection({hit} if hit else set())
+        if self.in_3d():
+            self.view3d.refresh()
+
+    def press_piece_3d(self, pid, mods):
+        item = ("piece", pid)
+        if mods & Qt.ControlModifier:
+            self.toggle_select(item)
+            self.view3d.refresh()
+            return False
+        if item not in self.sel:
+            self.set_selection({item})
+            self.view3d.refresh()
+        self._drag3d = {"id": pid, "moved": False}
+        return True
+
+    def drag_piece_3d(self, pid, x, y):
+        pc = self.find("piece", pid)
+        d = self._drag3d
+        if pc is None or d is None or d["id"] != pid:
+            return
+        m = self.map()
+        n = M.SIZE_SQUARES.get(pc.get("size", "Medium"), 1)
+        nx = max(0, min(m["w"] - n, math.floor(x - n / 2 + 0.5)))
+        ny = max(0, min(m["h"] - n, math.floor(y - n / 2 + 0.5)))
+        if (nx, ny) == (pc["x"], pc["y"]):
+            return
+        if not d["moved"]:
+            self.push_undo()
+            d["moved"] = True
+        pc["x"], pc["y"] = nx, ny
+        self.view3d.refresh()
+
+    def drop_piece_3d(self, pid):
+        d, self._drag3d = self._drag3d, None
+        if d and d["moved"]:
+            self.changed()
+
+    def key_3d(self, e):
+        if e.key() == Qt.Key_3 and e.modifiers() & Qt.ControlModifier:
+            self.set_3d(False)
+            return True
+        self.canvas.keyPressEvent(e)
+        if self.in_3d():
+            self.view3d.refresh()
+        return True
 
     def players_state(self):
         """The Show players button says when there's something new to show."""
         link = self.players
         open_ = link.is_open()
-        self._pw_btn.setText("Players' window" if not open_ else "Players' window (open)")
+        self._pw_btn.setChecked(open_)
+        self._pw_btn.setAccessibleName("Players' window" + (", open" if open_ else ""))
         if link.live and open_:
             self._show_btn.setText("Live")
             self._show_btn.setEnabled(False)
@@ -1480,6 +2224,13 @@ class MapPage(QWidget):
             a = eyes.addAction(st["name"]); a.setCheckable(True); a.setChecked(link.eyes == key)
             a.triggered.connect(lambda _c=False, k=key: (setattr(link, "eyes", k), link.publish()))
         menu.addSeparator()
+        from dnd_app.ui_desktop import map_3d
+        a = menu.addAction("Their map in 3D")
+        a.setCheckable(True); a.setChecked(link.three_d)
+        a.setEnabled(map_3d.available())
+        if not map_3d.available():
+            a.setToolTip(map_3d.why_not())
+        a.toggled.connect(link.set_3d)
         menu.addAction("Send them my view", link.send_view).setEnabled(link.window is not None)
         menu.addAction("Fit their view", link.fit_view).setEnabled(link.window is not None)
         a = menu.addAction("Show their fog on my map")
@@ -1518,13 +2269,20 @@ class MapPage(QWidget):
         self.changed()
 
     def light_preset(self):
+        """The light (or darkness) the Light tool puts down."""
         from dnd_app.core import dm_vision as V
-        return V.light_preset(self._light_kind.currentData()) or ("Torch", 20, 20)
+        name = self._light_kind.currentData()
+        if name == "~own":
+            return {"name": "Light", "bright": self._light_b.value(), "dim": self._light_d.value()}
+        dark = V.dark_preset(name)
+        if dark:
+            return {"name": dark[0], "bright": dark[1], "dim": 0, "dark": dark[2]}
+        n, b, d = V.light_preset(name) or ("Torch", 20, 20)
+        return {"name": n, "bright": b, "dim": d}
 
     def add_light(self, x, y):
-        pre = self.light_preset()
         self.push_undo()
-        lt = {"id": M.new_id(), "floor": self.fid(), "x": x, "y": y, "name": pre[0], "bright": pre[1], "dim": pre[2]}
+        lt = {"id": M.new_id(), "floor": self.fid(), "x": x, "y": y, **self.light_preset()}
         self.map().setdefault("lights", []).append(lt)
         self.sel, self._region = {("light", lt["id"])}, None
         self.changed()
@@ -1537,29 +2295,38 @@ class MapPage(QWidget):
             self._map_box.addItem(m["name"])
         self._map_box.setCurrentIndex(st["map_index"])
         self._map_box.blockSignals(False)
-        while self._floors_row.count():
-            it = self._floors_row.takeAt(0)
+        while self._floors_box.count():
+            it = self._floors_box.takeAt(0)
             if it.widget():
-                it.widget().deleteLater()
+                it.widget().hide(); it.widget().setParent(None); it.widget().deleteLater()
         m = self.map()
         for f in reversed(m["floors"]):          # the top storey first
-            b = QPushButton(f["name"]); b.setCheckable(True); b.setChecked(f["id"] == self.fid())
+            b = QPushButton(floor_tag(f)); b.setCheckable(True); b.setChecked(f["id"] == self.fid())
             b.setCursor(Qt.PointingHandCursor)
-            b.setStyleSheet(f"QPushButton{{background:{SURF2};border:1px solid {BORDER2};border-radius:8px;"
-                            f"color:{TEXT2};font-size:{FS_SMALL}px;font-weight:700;padding:0 12px;"
+            b.setFixedSize(44, 32)
+            b.setStyleSheet(f"QPushButton{{background:{SURF2};border:1px solid {BORDER2};border-radius:6px;"
+                            f"color:{TEXT2};font-size:{FS_SMALL}px;font-weight:800;padding:0;"
                             f"min-height:30px;max-height:30px;}}"
-                            f"QPushButton:checked{{background:{qa(INDIGO, 0x55)};border-color:{IND2};color:{TEXT};}}")
+                            f"QPushButton:checked{{background:{qa(TEAL, 0x55)};border-color:{TEAL};color:{TEXT};}}")
             b.clicked.connect(lambda _c=False, fid=f["id"]: self.set_floor(fid))
             b.setContextMenuPolicy(Qt.CustomContextMenu)
             b.customContextMenuRequested.connect(lambda _p, fid=f["id"], w=b: self._floor_menu(fid, w))
-            b.setToolTip("Right-click to rename or remove")
-            self._floors_row.addWidget(b)
+            b.setToolTip(f"{f['name']}\nPage Up / Page Down go between floors; right-click to rename or remove")
+            b.setAccessibleName(f["name"])
+            self._floors_box.addWidget(b)
+        self._hud_floors.setVisible(True)
         init = st["init"]
         cur = self.screen._current_entry()
-        if cur is not None:
+        if cur is not None and init.get("round"):
             self._turn.setText(f"Round {init['round']} · {self.screen._record(cur)[2]}'s turn")
+            self._next_hud.setText("Next turn")
         else:
-            self._turn.setText("")
+            self._turn.setText("Not fighting yet")
+            self._next_hud.setText("Start combat")
+        self._back_hud.setVisible(bool(init.get("round")))
+        self._hud_turn.setVisible(bool(init.get("order")))
+        self._round_lbl.setText(f"Round {init['round']}" if init.get("round") else "Not started")
+        self.place_huds()
 
     def _pick_map(self, i):
         self.screen.state["map_index"] = i
@@ -1674,75 +2441,46 @@ class MapPage(QWidget):
         a.setEnabled(len(m["floors"]) > 1)
         menu.exec(QCursor.pos())
 
-    # ── the left: tools and pieces ────────────────────────────────────────
-    def _build_left(self):
-        f = QFrame(); f.setObjectName("dmMapLeft")
-        f.setStyleSheet(f"QFrame#dmMapLeft{{background:{SURF};border:1px solid {BORDER};border-radius:10px;}}"
-                        f"QLabel{{border:none;background:transparent;}}"
-                        f"QListWidget{{background:{BG};border:1px solid {BORDER};border-radius:6px;color:{TEXT};"
-                        f"font-size:{FS_SMALL}px;outline:none;}}"
-                        f"QListWidget::item{{padding:3px 4px;}}"
-                        f"QListWidget::item:selected{{background:{qa(TEAL, 0x40)};color:{TEXT};}}")
-        f.setFixedWidth(236)
-        lay = QVBoxLayout(f); lay.setContentsMargins(12, 12, 12, 12); lay.setSpacing(8)
-        lay.addWidget(_icons.icon_header("toolkit", _h("TOOLS", TEAL2, FS_SMALL, True, wrap=False)))
-        grid = QGridLayout(); grid.setSpacing(4)
-        self._tool_btns = {}
-        for i, (key, name, letter, tip) in enumerate(TOOLS):
-            b = QPushButton(f"{name}  {letter}")
-            b.setObjectName(f"dmTool_{key}")
-            b.setCheckable(True); b.setCursor(Qt.PointingHandCursor)
-            b.setToolTip(f"{tip}  ({letter})")
-            b.setAccessibleName(name)
-            b.setStyleSheet(f"QPushButton{{background:{SURF2};border:1px solid {BORDER2};border-radius:8px;"
-                            f"color:{TEXT2};font-size:{FS_SMALL}px;font-weight:700;padding:0 8px;"
-                            f"min-height:30px;max-height:30px;text-align:left;}}"
-                            f"QPushButton:hover{{color:{TEXT};border-color:{IND2};}}"
-                            f"QPushButton:checked{{background:{qa(TEAL, 0x40)};border-color:{TEAL};color:{TEXT};}}")
-            b.clicked.connect(lambda _c=False, k=key: self.pick_tool(k))
-            grid.addWidget(b, i // 2, i % 2)
-            self._tool_btns[key] = b
-        lay.addLayout(grid)
-        # what the tool does differently
-        self._opts = QWidget()
+    # ── each tool's settings (shown on the right while it's picked) ───────
+    def _build_tool_options(self):
+        self._opts = QWidget(self); self._opts.hide()
         opts_lay = QVBoxLayout(self._opts); opts_lay.setContentsMargins(0, 0, 0, 0); opts_lay.setSpacing(0)
         self._opt_pages = {}
 
         def page(key, widgets):
-            w = QWidget(); l = QVBoxLayout(w); l.setContentsMargins(0, 2, 0, 2); l.setSpacing(6)
+            w = QWidget(); l = QVBoxLayout(w); l.setContentsMargins(0, 0, 0, 0); l.setSpacing(8)
             for x in widgets:
                 l.addWidget(x)
             opts_lay.addWidget(w); self._opt_pages[key] = w
 
         def hint(text):
             return _h(text, TEXT2, FS_SMALL)
-        self._terrain = QComboBox()
-        for t in M.TERRAIN:
-            self._terrain.addItem(M.TERRAIN_NAMES[t], t)
-        self._terrain.addItem("Rub out (no ground)", "")
-        self._terrain.setAccessibleName("Ground")
-        self._ground_mode = QComboBox(); self._ground_mode.setAccessibleName("How to lay it")
-        for label, n in (("Drag a box", 0), ("Brush, 1 square", 1), ("Brush, 3 squares", 3), ("Brush, 5 squares", 5)):
-            self._ground_mode.addItem(label, n)
-        self._wall_kind = QComboBox()
-        self._wall_kind.addItem("Wall", "wall"); self._wall_kind.addItem("Window (blocks moving, not seeing)", "window")
-        self._line_kind = QComboBox(); self._line_kind.setAccessibleName("What it is")
-        for k in M.LINE_KINDS:
-            self._line_kind.addItem(M.LINE_NAMES[k], k)
-        self._tree_size = QComboBox(); self._tree_size.setAccessibleName("Size")
-        for name, ft in TREES:
-            self._tree_size.addItem(f"{name}, {ft} ft across", ft)
-        self._tree_size.setCurrentIndex(2)
-        self._stairs_kind = QComboBox()
-        self._stairs_kind.addItem("Stairs", "stairs"); self._stairs_kind.addItem("Slope (tunnel, cave)", "slope")
-        self._preset = QComboBox()
-        for name, *_r in M.AREA_PRESETS:
-            self._preset.addItem(name, name)
-        self._preset.addItem("Custom…", "")
-        self._shape = QComboBox()
-        for sh in M.SHAPES:
-            self._shape.addItem(M.SHAPE_NAMES[sh], sh)
+
+        def combo(name, items, current=0):
+            box = QComboBox(); box.setAccessibleName(name)
+            for label, data in items:
+                box.addItem(label, data)
+            box.setCurrentIndex(current)
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(8)
+            return box
+        self._terrain = combo("Ground", [(M.TERRAIN_NAMES[t], t) for t in M.TERRAIN] + [("Rub out (no ground)", "")])
+        self._ground_mode = combo("How to lay it", [("Drag a box", 0), ("Brush, 1 square", 1), ("Brush, 3 squares", 3),
+                                                    ("Brush, 5 squares", 5)])
+        self._wall_kind = combo("What to put in", [("Wall", "wall"), ("Window (blocks moving, not seeing)", "window"),
+                                                   ("Door (click a wall)", "door")])
+        self._wall_kind.activated.connect(
+            lambda _i: self.pick_tool("door" if self._wall_kind.currentData() == "door" else "wall"))
+        self._line_kind = combo("What it is", [(M.LINE_NAMES[k], k) for k in M.LINE_KINDS])
+        self._tree_size = combo("Size", [(f"{name}, {ft} ft across", ft) for name, ft in TREES], 2)
+        self._room_kind = combo("What to put down", [("Room", "room"), ("Stairs", "stairs"),
+                                                     ("Slope (tunnel, cave)", "slope")])
+        self._room_kind.activated.connect(
+            lambda _i: self.pick_tool("room" if self._room_kind.currentData() == "room" else "stairs"))
+        self._preset = combo("Spell", [(name, name) for name, *_r in M.AREA_PRESETS] + [("Custom…", "")])
+        self._shape = combo("Shape", [(M.SHAPE_NAMES[sh], sh) for sh in M.SHAPES])
         self._size = QSpinBox(); self._size.setRange(5, 300); self._size.setSingleStep(5); self._size.setSuffix(" ft")
+        self._size.setAccessibleName("Size")
         self._preset.currentIndexChanged.connect(self._preset_changed)
         self._shape.currentIndexChanged.connect(lambda _i: self._preset.setCurrentIndex(self._preset.count() - 1)
                                                 if self._shape.hasFocus() else None)
@@ -1750,62 +2488,125 @@ class MapPage(QWidget):
                                         if self._size.hasFocus() else None)
         size_row = QWidget(); sr = QHBoxLayout(size_row); sr.setContentsMargins(0, 0, 0, 0)
         sr.addWidget(self._shape, 1); sr.addWidget(self._size)
-        for box in (self._terrain, self._ground_mode, self._wall_kind, self._line_kind, self._tree_size,
-                    self._stairs_kind, self._preset, self._shape):
-            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            box.setMinimumContentsLength(8)
-        page("ground", [self._terrain, self._ground_mode])
-        page("room", [hint("Ground with walls round it. Doors go in with the Door tool.")])
-        page("wall", [self._wall_kind])
+        page("ground", [self._terrain, self._ground_mode,
+                        hint("Liquids, ice and pits show on the players' map too.")])
+        page("room", [self._room_kind,
+                      hint("A room is ground with walls round it: drag a box. Stairs and slopes: drag from the "
+                           "bottom to the top; they lead to the next floor up (or down).")])
+        page("wall", [self._wall_kind, hint("Put doors in a wall with Door: click the wall. Click a door "
+                                            "to make it a wall again.")])
         page("trace", [self._line_kind, hint("Backspace takes the last point back.")])
         page("tree", [self._tree_size])
-        page("stairs", [self._stairs_kind, hint("They lead to the next floor up (or down). Pick another "
-                                                "in the panel on the right.")])
         page("area", [self._preset, size_row])
+        # lights, and darkness
         from dnd_app.core import dm_vision as V
-        self._light_kind = QComboBox(); self._light_kind.setAccessibleName("Light")
-        for name, b, dd in V.LIGHTS:
-            self._light_kind.addItem(f"{name}  ({b} + {dd} ft)", name)
-        self._fog_mode = QComboBox(); self._fog_mode.setAccessibleName("Show or hide")
-        self._fog_mode.addItem("Show them these squares", True)
-        self._fog_mode.addItem("Hide them again", False)
-        for box in (self._light_kind, self._fog_mode):
-            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            box.setMinimumContentsLength(8)
-        self._prop_kind = QComboBox(); self._prop_kind.setAccessibleName("Block")
+        self._light_kind = combo("Light or darkness",
+                                 [(f"{n}  ({b} + {d} ft)" if b else f"{n}  (dim, {d} ft)", n) for n, b, d in V.LIGHTS]
+                                 + [(f"{n}  ({r} ft)", n) for n, r, _k in V.DARKS] + [("A light of your own", "~own")])
+        self._light_kind.insertSeparator(len(V.LIGHTS))
+        self._light_kind.insertSeparator(len(V.LIGHTS) + len(V.DARKS) + 1)
+        self._light_kind.setCurrentIndex(self._light_kind.findData("Torch"))
+        own = QWidget(); ol = QHBoxLayout(own); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(8)
+        self._light_b = QSpinBox(); self._light_d = QSpinBox()
+        for sb, name, v in ((self._light_b, "Bright", 20), (self._light_d, "Dim beyond", 20)):
+            sb.setRange(0, 300); sb.setSingleStep(5); sb.setSuffix(" ft"); sb.setValue(v); sb.setAccessibleName(name)
+            sb.setToolTip(name)
+            box = QVBoxLayout(); box.setSpacing(2)
+            box.addWidget(_h(name, TEXT2, FS_SMALL, wrap=False)); box.addWidget(sb)
+            ol.addLayout(box)
+        self._light_kind.currentIndexChanged.connect(lambda _i: own.setVisible(self._light_kind.currentData() == "~own"))
+        own.setVisible(False)
+        self._fog_mode = combo("Show or hide", [("Show them these squares", True), ("Hide them again", False)])
+        page("light", [self._light_kind, own,
+                       hint("Lights matter on a floor that's dim or dark (Map tab). Darkness from the spell lets "
+                            "no light in and darkvision can't see into it; a deep shadow is just dark.")])
+        page("fog", [self._fog_mode, hint("What they've seen stays on their map, dimmed.")])
+        # blocks and other shapes
+        self._prop_kind = QComboBox(); self._prop_kind.setAccessibleName("What to put down")
         for name, w, d, h in M.PROPS:
-            self._prop_kind.addItem(f"{name}  ({w:g} × {d:g} ft, {h:g} ft high)", name)
-        self._prop_kind.addItem("A block of my own (drag it out)", "")
-        self._prop_h = QSpinBox(); self._prop_h.setRange(1, 100); self._prop_h.setSuffix(" ft high")
+            shape = M.PROP_PRESET_SHAPE.get(name, "box")
+            size = f"{w:g} ft across" if shape in ("cylinder", "sphere", "cone") else f"{w:g} × {d:g} ft"
+            self._prop_kind.addItem(f"{name}  ({size}, {h:g} ft high)", name)
+        self._prop_kind.insertSeparator(self._prop_kind.count())
+        for shape in M.PROP_SHAPES:
+            self._prop_kind.addItem(f"A {M.PROP_SHAPE_NAMES[shape].split(',')[0].lower()} of your own (drag it out)",
+                                    "~" + shape)
+        self._prop_h = QSpinBox(); self._prop_h.setRange(1, 200); self._prop_h.setSuffix(" ft high")
         self._prop_h.setAccessibleName("Height")
         self._prop_kind.currentIndexChanged.connect(
-            lambda _i: self._prop_h.setValue(int(self._prop_preset()[3])) if self._prop_kind.currentData() else None)
+            lambda _i: self._prop_h.setValue(int(round(self._prop_preset()[3]))) if not str(
+                self._prop_kind.currentData()).startswith("~") else None)
         self._prop_h.setValue(4)
         self._prop_kind.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self._prop_kind.setMinimumContentsLength(8)
         page("block", [self._prop_kind, self._prop_h,
                        hint(f"{M.SIGHT_FT} ft high or more hides what's behind it. Drag for your own size.")])
-        page("light", [self._light_kind, hint("Lights only matter on a floor that's dim or dark (set it on "
-                                              "the right with nothing selected).")])
-        page("fog", [self._fog_mode, hint("What they've seen stays on their map, dimmed.")])
+        # marked squares
+        self._mark_kind = QComboBox(); self._mark_kind.setAccessibleName("Mark")
+        for kind, name, colour, _sign in M.MARKS:
+            pm = QPixmap(14, 14); pm.fill(Qt.transparent)
+            pp = QPainter(pm); pp.setRenderHint(QPainter.Antialiasing); pp.setPen(Qt.NoPen)
+            pp.setBrush(QColor(colour)); pp.drawEllipse(1, 1, 12, 12); pp.end()
+            from PySide6.QtGui import QIcon
+            self._mark_kind.addItem(QIcon(pm), name, kind)
+        self._mark_kind.addItem("Rub marks out", "~rub")
+        self._mark_who = combo("Who sees it", [("Only you see it", "dm"), ("The players see it too", "all")])
+        self._mark_size = combo("Brush", [("Brush, 1 square", 1), ("Brush, 3 squares", 3)])
+        page("mark", [self._mark_kind, self._mark_who, self._mark_size,
+                      hint("Drag to paint. Painting next to a mark of the same kind makes it bigger. Click a mark "
+                           "with Select to write a note on it.")])
+        # twinkles
+        self._tw_colour = M.TWINKLE_COLOURS[0]
+        sw = QWidget(); swl = QHBoxLayout(sw); swl.setContentsMargins(0, 0, 0, 0); swl.setSpacing(6)
+        self._tw_swatches = []
+        for c in M.TWINKLE_COLOURS:
+            b = QPushButton(); b.setFixedSize(26, 26); b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip("Colour"); b.setAccessibleName(f"Colour {c}")
+            b.clicked.connect(lambda _c=False, c=c: self._pick_twinkle_colour(c))
+            swl.addWidget(b); self._tw_swatches.append((c, b))
+        swl.addStretch(1)
+        self._pick_twinkle_colour(self._tw_colour)
+        page("twinkle", [sw, hint("They see it sparkle on their map, even in the fog, once you Show players. "
+                                  "Take it away when they've found what it marks.")])
         page("other", [])
+        for sub, parent in PARENT_TOOL.items():
+            self._opt_pages[sub] = self._opt_pages[parent]
         self._preset_changed(0)
-        lay.addWidget(self._opts)
-        lay.addSpacing(4)
-        lay.addWidget(_icons.icon_header("combat", _h("PIECES", GOLD2, FS_SMALL, True, wrap=False)))
-        lay.addWidget(hint("Drag onto the map. Double-click to place it, or to find it."))
-        self._pieces = PieceList(self)
-        self._pieces.setIconSize(QPixmap(26, 26).size())
-        lay.addWidget(self._pieces, 1)
-        row = QHBoxLayout(); row.setSpacing(6)
-        for text, ally, tip in (("Add monster", False, "From the Bestiary  (Ctrl+M)"),
-                                ("Add summon", True, "A creature on the party's side: green")):
-            b = _btn(text, GREEN if ally else CRIMSON, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
-            b.setToolTip(tip)
-            b.clicked.connect(lambda _c=False, a=ally: self.screen._add_monster(ally=a))
-            row.addWidget(b)
-        lay.addLayout(row)
-        return f
+
+    def _pick_twinkle_colour(self, c):
+        self._tw_colour = c
+        for col, b in self._tw_swatches:
+            b.setStyleSheet(f"QPushButton{{background:{col};border:2px solid {'#22b8cf' if col == c else '#00000066'};"
+                            f"border-radius:13px;min-height:0;max-height:26px;padding:0;}}")
+
+    def twinkle_colour(self):
+        return self._tw_colour
+
+    def mark_kind(self):
+        k = self._mark_kind.currentData()
+        return None if k == "~rub" else k
+
+    def mark_brush(self):
+        return self._mark_size.currentData() or 1
+
+    def paint_mark(self, cells, into):
+        """Paint (or rub out) marks on squares while the Mark tool drags."""
+        m, fid = self.map(), self.fid()
+        kind = self.mark_kind()
+        if kind is None:
+            M.unmark(m, fid, cells)
+            into = None
+        else:
+            into = M.mark(m, fid, cells, kind, self._mark_who.currentData(), into)
+        self.canvas.update()
+        return into
+
+    def add_twinkle(self, x, y):
+        self.push_undo()
+        tw = M.new_twinkle(self.fid(), x, y, self._tw_colour)
+        self.map().setdefault("twinkles", []).append(tw)
+        self.sel, self._region = {("twinkle", tw["id"])}, None
+        self.changed()
 
     def _preset_changed(self, _i):
         name = self._preset.currentData()
@@ -1816,7 +2617,8 @@ class MapPage(QWidget):
             self._shape.blockSignals(False); self._size.blockSignals(False)
 
     def stairs_kind(self):
-        return self._stairs_kind.currentData()
+        k = self._room_kind.currentData()
+        return k if k in ("stairs", "slope") else "stairs"
 
     def area_preview(self, origin, at):
         name = self._preset.currentData()
@@ -1835,11 +2637,23 @@ class MapPage(QWidget):
         if key in HINTS and not self.floor_image():
             key = "select"
         for k, b in self._tool_btns.items():
-            b.setChecked(k == key)
+            b.setChecked(k == PARENT_TOOL.get(key, key))
+        # the kind shown matches the tool (O or S picked it from the keyboard)
+        for box, sub, same in ((self._wall_kind, "door", ("door",)), (self._room_kind, "stairs", ("stairs", "slope"))):
+            parent = PARENT_TOOL[sub]
+            if key == sub and box.currentData() not in same:
+                box.setCurrentIndex(box.findData(same[0]))
+            elif key == parent and box.currentData() in same:
+                box.setCurrentIndex(0)
         cur = self._opt_pages.get(key, self._opt_pages["other"])
         for w in self._opt_pages.values():
             w.setVisible(w is cur)       # (a hidden one takes no room)
         self.canvas.set_tool(key)
+        if key != "select":
+            self._side.setCurrentIndex(0)       # its settings
+            if self._3d:
+                self.set_3d(False)              # (the tools build on the 2D map)
+        self._fill_inspector()
         self.canvas.setFocus()
 
     def _piece_icon(self, kind, data):
@@ -1859,24 +2673,38 @@ class MapPage(QWidget):
         return QIcon(pm)
 
     def _fill_pieces(self):
+        """The turn order (the party and the fight's creatures), to drag on."""
         m = self.map()
         where = {}
         for pc in m["pieces"]:
             where[pc.get("pc") or pc.get("entry")] = pc.get("floor")
         cur = self._pieces.currentItem().data(Qt.UserRole) if self._pieces.currentItem() else None
         self._pieces.clear()
-        rows = [("pc:" + key, st["name"], self._piece_icon("pc", char), key)
-                for key, _p, char, st in self.screen._party]
-        rows += [("entry:" + e["id"], e["name"], self._piece_icon("e", e), e["id"])
-                 for e in self.screen.state["init"]["order"] if e.get("kind") != "pc"]
-        for data, name, icon, ident in rows:
+        now = self.screen._current_entry()
+        fighting = bool(self.screen.state["init"].get("round"))
+        party = {key: char for key, _p, char, _st in self.screen._party}
+        rows, listed = [], set()
+        for e in self.screen.state["init"]["order"]:
+            if e.get("kind") == "pc":
+                if e.get("key") not in party:
+                    continue
+                listed.add(e["key"])
+                data, icon, ident = "pc:" + e["key"], self._piece_icon("pc", party[e["key"]]), e["key"]
+            else:
+                data, icon, ident = "entry:" + e["id"], self._piece_icon("e", e), e["id"]
+            rows.append((data, icon, ident, e, e.get("init"), fighting and e is now))
+        for key, _p, char, _st in self.screen._party:
+            if key not in listed:
+                rows.append(("pc:" + key, self._piece_icon("pc", char), key, key, None, False))
+        for data, icon, ident, who, init, is_now in rows:
+            rec, mx, name = self.screen._record(who)
             fl = where.get(ident)
-            tag = "" if fl is None else ("  ✓" if fl == self.fid() else f"  ({M.floor_name(m, fl)})")
+            tag = "" if fl is None or fl == self.fid() else f"  ({M.floor_name(m, fl)})"
             it = QListWidgetItem(icon, name + tag)
             it.setData(Qt.UserRole, data)
-            it.setToolTip("On the map" if fl else "Not on the map yet: drag it on")
-            if fl is not None:
-                it.setForeground(QColor(TEXT2))
+            it.setData(Qt.UserRole + 1, {"init": init, "now": is_now, "placed": fl is not None,
+                                         "hp": (rec or {}).get("hp") if rec is not None else None, "mx": mx})
+            it.setToolTip(f"{name}: on the map" if fl else f"{name}: not on the map yet, drag it on")
             self._pieces.addItem(it)
             if data == cur:
                 self._pieces.setCurrentItem(it)
@@ -1885,11 +2713,14 @@ class MapPage(QWidget):
     def set_selection(self, sel, region=None):
         self.sel = set(sel)
         self._region = region
+        if self.sel or region:
+            self._side.setCurrentIndex(0)
         self._fill_inspector()
         self.canvas.update()
 
     def toggle_select(self, item):
         self.sel ^= {item}
+        self._side.setCurrentIndex(0)
         self._fill_inspector(); self.canvas.update()
 
     def select_all(self):
@@ -1897,7 +2728,8 @@ class MapPage(QWidget):
         sel = {("piece", p["id"]) for p in m["pieces"] if p.get("floor") == fid}
         sel |= {("area", a["id"]) for a in m["areas"] if a.get("floor") == fid}
         sel |= {("stairs", s["id"]) for s in m["stairs"] if s.get("floor") == fid}
-        sel |= {("prop", pr["id"]) for pr in m.get("props", []) if pr.get("floor") == fid}
+        for kind in ("prop", "light", "twinkle"):
+            sel |= {(kind, o["id"]) for o in m.get(kind + "s", []) if o.get("floor") == fid}
         self.set_selection(sel, (0, 0, m["w"], m["h"]))
 
     def select_box(self, x0, y0, x1, y1, add=False):
@@ -1913,9 +2745,10 @@ class MapPage(QWidget):
         for s in m["stairs"]:
             if s.get("floor") == fid and x0 <= s["x"] + s["w"] / 2 <= x1 and y0 <= s["y"] + s["h"] / 2 <= y1:
                 sel.add(("stairs", s["id"]))
-        for pr in m.get("props", []):
-            if pr.get("floor") == fid and x0 <= pr["x"] <= x1 and y0 <= pr["y"] <= y1:
-                sel.add(("prop", pr["id"]))
+        for kind in ("prop", "light", "twinkle"):
+            for o in m.get(kind + "s", []):
+                if o.get("floor") == fid and x0 <= o["x"] <= x1 and y0 <= o["y"] <= y1:
+                    sel.add((kind, o["id"]))
         rx0, ry0 = max(0, round(x0)), max(0, round(y0))
         rx1, ry1 = min(m["w"], round(x1)), min(m["h"], round(y1))
         region = (rx0, ry0, rx1, ry1) if rx1 > rx0 and ry1 > ry0 else None
@@ -2009,19 +2842,26 @@ class MapPage(QWidget):
         return {"id": M.new_id(), "kind": "foliage", "closed": True, "tree": True, "pts": pts}
 
     def _prop_preset(self):
-        name = self._prop_kind.currentData()
-        return next((pp for pp in M.PROPS if pp[0] == name), ("Block", 5, 5, self._prop_h.value()))
+        """(name, w, d, h, shape) of what the Shape tool puts down."""
+        name = self._prop_kind.currentData() or ""
+        if name.startswith("~"):
+            shape = name[1:]
+            return ({"box": "Box"}.get(shape, M.PROP_SHAPE_NAMES[shape].split(",")[0]), 5, 5,
+                    self._prop_h.value(), shape)
+        pp = next((pp for pp in M.PROPS if pp[0] == name), ("Box", 5, 5, self._prop_h.value()))
+        return (*pp, M.PROP_PRESET_SHAPE.get(pp[0], "box"))
 
     def prop_at_point(self, x, y):
         """The picked block, on the squares under the pointer."""
-        name, w, d, h = self._prop_preset()
+        name, w, d, h, shape = self._prop_preset()
         h = self._prop_h.value()
         # an even number of squares across sits on the grid lines, anything
         # else in the middle of the square under the pointer
         def snap(v, size):
             n = size / M.SQUARE_FT
             return float(round(v)) if abs(n - round(n)) < 1e-6 and round(n) % 2 == 0 else math.floor(v) + 0.5
-        return M.new_prop(self.fid(), name, snap(x, w), snap(y, d), w, d, h, colour=self._prop_colour())
+        return M.new_prop(self.fid(), name, snap(x, w), snap(y, d), w, d, h, colour=self._prop_colour(),
+                          shape=shape)
 
     def prop_from_drag(self, a, b):
         """A block the size of a box dragged out (to half squares), or None
@@ -2030,14 +2870,21 @@ class MapPage(QWidget):
         y0, y1 = sorted((round(a[1] * 2) / 2, round(b[1] * 2) / 2))
         if x1 - x0 < 0.5 or y1 - y0 < 0.5:
             return None
-        name = self._prop_kind.currentData() or "Block"
-        return M.new_prop(self.fid(), name, (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) * M.SQUARE_FT,
-                          (y1 - y0) * M.SQUARE_FT, self._prop_h.value(), colour=self._prop_colour())
+        name, _w, _d, _h, shape = self._prop_preset()
+        w, d = (x1 - x0) * M.SQUARE_FT, (y1 - y0) * M.SQUARE_FT
+        if shape in ("cylinder", "sphere", "cone"):      # round: as wide as the box's longer side
+            w = d = max(w, d)
+            x1, y1 = x0 + w / M.SQUARE_FT, y0 + d / M.SQUARE_FT
+        return M.new_prop(self.fid(), name, (x0 + x1) / 2, (y0 + y1) / 2, w, d, self._prop_h.value(),
+                          colour=self._prop_colour(), shape=shape)
 
     def _prop_colour(self):
         name = self._prop_kind.currentData()
-        return {"Chest": M.PROP_COLOURS[1], "Barrel": M.PROP_COLOURS[4], "Pillar": M.PROP_COLOURS[2],
-                "Boulder": M.PROP_COLOURS[3], "Bookcase": M.PROP_COLOURS[4]}.get(name, M.PROP_COLOURS[0])
+        c = M.PROP_COLOURS
+        return {"Chest": c[1], "Barrel": c[4], "Bookcase": c[4], "Round table": c[0], "Cart": c[4],
+                "Pillar": c[2], "Round pillar": c[2], "Statue": c[2], "Obelisk": c[3], "Spire": c[2],
+                "Well": c[2], "Boulder": c[3], "Dome": c[2], "Orb": c[5], "Potted plant": c[6],
+                "Tree trunk": c[4], "Huge tree": c[6], "Tent": c[1], "Haystack": c[1]}.get(name, c[0])
 
     def add_prop(self, pr):
         self.push_undo()
@@ -2196,8 +3043,9 @@ class MapPage(QWidget):
                 m["lines"][fid] = [ln for ln in m["lines"][fid] if ln["id"] != hit[1]]
             elif hit and hit[0] == "light":
                 m["lights"] = [lt for lt in m["lights"] if lt["id"] != hit[1]]
-            elif hit and hit[0] == "prop":
-                m["props"] = [pr for pr in m["props"] if pr["id"] != hit[1]]
+            elif hit and hit[0] in ("prop", "mark", "twinkle"):
+                key = hit[0] + "s"
+                m[key] = [o for o in m.get(key, []) if o["id"] != hit[1]]
             elif hit and hit[0] in ("area", "stairs"):
                 key = {"area": "areas", "stairs": "stairs"}[hit[0]]
                 m[key] = [o for o in m[key] if o["id"] != hit[1]]
@@ -2220,13 +3068,16 @@ class MapPage(QWidget):
         self.sel = {s for s in self.sel if s[0] != "edge"}
 
     def nudge(self, dx, dy):
-        objs = [o for k in ("piece", "area", "stairs", "light", "prop") for o in self._selected(k)]
+        objs = [o for k in ("piece", "area", "stairs", "light", "prop", "twinkle") for o in self._selected(k)]
         lines = self._selected("line")
-        if not objs and not lines and not self._region:
+        marks = self._selected("mark")
+        if not objs and not lines and not marks and not self._region:
             return
         self.push_undo()
         for o in objs:
             o["x"] += dx; o["y"] += dy
+        for mk in marks:
+            mk["cells"] = [f"{x + dx},{y + dy}" for x, y in M.mark_cells(mk)]
         for ln in lines:
             ln["pts"] = [[x + dx, y + dy] for x, y in ln["pts"]]
         if self._region:
@@ -2326,7 +3177,8 @@ class MapPage(QWidget):
     # ── copy, paste, delete ───────────────────────────────────────────────
     def copy(self):
         m, fid = self.map(), self.fid()
-        items = {"pieces": [], "areas": [], "stairs": [], "lines": [], "props": [], "region": None, "origin": None}
+        items = {"pieces": [], "areas": [], "stairs": [], "lines": [], "props": [], "lights": [], "twinkles": [],
+                 "marks": [], "region": None, "origin": None}
         xs, ys = [], []
         for pc in self._selected("piece"):
             c = M.clone(pc)
@@ -2337,8 +3189,14 @@ class MapPage(QWidget):
             items["areas"].append(M.clone(a)); xs.append(math.floor(a["x"])); ys.append(math.floor(a["y"]))
         for s in self._selected("stairs"):
             items["stairs"].append(M.clone(s)); xs.append(s["x"]); ys.append(s["y"])
-        for pr in self._selected("prop"):
-            items["props"].append(M.clone(pr)); xs.append(math.floor(pr["x"])); ys.append(math.floor(pr["y"]))
+        for kind in ("prop", "light", "twinkle"):
+            for o in self._selected(kind):
+                items[kind + "s"].append(M.clone(o)); xs.append(math.floor(o["x"])); ys.append(math.floor(o["y"]))
+        if not self._region:           # (a box of ground takes its marks with it)
+            for mk in self._selected("mark"):
+                items["marks"].append(M.clone(mk))
+                cells = M.mark_cells(mk)
+                xs.append(min(x for x, _y in cells)); ys.append(min(y for _x, y in cells))
         for ln in self._selected("line"):
             items["lines"].append(M.clone(ln))
             xs.append(math.floor(min(x for x, _y in ln["pts"]))); ys.append(math.floor(min(y for _x, y in ln["pts"])))
@@ -2375,9 +3233,16 @@ class MapPage(QWidget):
         for a in clip["areas"]:
             n = M.clone(a); n["id"] = M.new_id(); n["floor"] = fid; n["x"] += dx; n["y"] += dy
             m["areas"].append(n); sel.add(("area", n["id"]))
-        for pr in clip.get("props", []):
-            n = M.clone(pr); n["id"] = M.new_id(); n["floor"] = fid; n["x"] += dx; n["y"] += dy
-            m.setdefault("props", []).append(n); sel.add(("prop", n["id"]))
+        for kind in ("prop", "light", "twinkle"):
+            for o in clip.get(kind + "s", []):
+                n = M.clone(o); n["id"] = M.new_id(); n["floor"] = fid; n["x"] += dx; n["y"] += dy
+                m.setdefault(kind + "s", []).append(n); sel.add((kind, n["id"]))
+        for mk in clip.get("marks", []):
+            cells = [(x + dx, y + dy) for x, y in M.mark_cells(mk)]
+            cells = [f"{x},{y}" for x, y in cells if 0 <= x < m["w"] and 0 <= y < m["h"]]
+            if cells:
+                n = {**M.clone(mk), "id": M.new_id(), "floor": fid, "cells": cells}
+                m.setdefault("marks", []).append(n); sel.add(("mark", n["id"]))
         for ln in clip.get("lines", []):
             n = M.clone(ln); n["id"] = M.new_id(); n["pts"] = [[x + dx, y + dy] for x, y in n["pts"]]
             m["lines"].setdefault(fid, []).append(n); sel.add(("line", n["id"]))
@@ -2438,8 +3303,8 @@ class MapPage(QWidget):
                 m["lines"][fid] = [ln for ln in m["lines"].get(fid, []) if ln["id"] != i]
             elif kind == "light":
                 m["lights"] = [lt for lt in m.get("lights", []) if lt["id"] != i]
-            elif kind == "prop":
-                m["props"] = [pr for pr in m.get("props", []) if pr["id"] != i]
+            elif kind in ("prop", "mark", "twinkle"):
+                m[kind + "s"] = [o for o in m.get(kind + "s", []) if o["id"] != i]
         if self._region:
             M.clear_region(m, fid, self._region)
         self.sel, self._region = set(), None
@@ -2450,7 +3315,10 @@ class MapPage(QWidget):
     # icon buttons for what's done to it), then sections that fold away,
     # their open or shut kept while you work; the help at the bottom, shut.
     def _fill_inspector(self):
+        """The first tab on the right: the tool's settings, then what's selected."""
         old = self._inspector_host.takeWidget()
+        if self._opts.parent() is not self:
+            self._opts.setParent(self); self._opts.hide()      # (kept: the tools' settings live on)
         if old is not None:
             from dnd_app.ui_desktop.map_picture import PropCube
             cube = old.findChild(PropCube, "dmPropCube")
@@ -2459,6 +3327,35 @@ class MapPage(QWidget):
             old.deleteLater()
         w = QWidget(); w.setObjectName("dmInspectorBody")
         lay = QVBoxLayout(w); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0)
+        tool = self.canvas.tool
+        tab = ("Selected", "pawn")
+        if tool != "select":
+            shown = PARENT_TOOL.get(tool, tool)
+            name, key, _tip = next(((n, k, t) for t0, n, k, t in TOOLS if t0 == shown),
+                                   (PICTURE_TOOLS.get(tool, tool.capitalize()), "", HINTS.get(tool, "")))
+            tip = next((t for t0, _n, _k, t in TOOLS if t0 == tool), _tip)
+            if tool in PARENT_TOOL:
+                key = f"{key}, {next(k for t0, _n, k, _t in TOOLS if t0 == tool)}"
+            tab = (name, TOOL_ICONS.get(shown, "pawn"))
+            self._head(lay, name, f"Tool · {key}" if key else "Picture tool",
+                       [(None, "Done  (Esc)", TEAL, lambda: self.pick_tool("select"))])
+            page = self._opt_pages.get(tool)
+            if page is not None and shown in TOOL_OPTS:
+                bl = self._roll(lay, "opts_" + shown, TOOL_OPTS[shown], TEAL2)
+                if bl is not None:
+                    bl.addWidget(self._opts); self._opts.show()
+            bl = self._roll(lay, "how", "HOW IT WORKS", TEXT2, shown not in TOOL_OPTS)
+            if bl is not None:
+                bl.addWidget(_h(tip + ("." if tip and not tip.endswith(".") else ""), TEXT2, FS_SMALL))
+        sel = self._inspect_selection(lay, divider=tool != "select")
+        if tool == "select" and not sel:
+            self._inspect_nothing(lay)
+        lay.addStretch(1)
+        self._inspector_host.setWidget(w)
+        self._side.setTabText(0, tab[0])
+        self._side.setTabIcon(0, _icons.icon(tab[1], _icons.scaled(17)))
+
+    def _inspect_selection(self, lay, divider=False):
         pieces = self._selected("piece")
         areas = self._selected("area")
         stairs = self._selected("stairs")
@@ -2466,7 +3363,17 @@ class MapPage(QWidget):
         lines = self._selected("line")
         lights = self._selected("light")
         props = self._selected("prop")
-        count = len(pieces) + len(areas) + len(stairs) + len(edges) + len(lines) + len(lights) + len(props)
+        marks = self._selected("mark")
+        twinkles = self._selected("twinkle")
+        count = (len(pieces) + len(areas) + len(stairs) + len(edges) + len(lines) + len(lights) + len(props)
+                 + len(marks) + len(twinkles))
+        if not count and not self._region:
+            return False
+        if divider:
+            d = QLabel("  SELECTED"); d.setFixedHeight(28)
+            d.setStyleSheet(f"background:{SURF};color:{TEXT3};font-size:{FS_SMALL}px;font-weight:800;"
+                            f"border-top:1px solid {BORDER};")
+            lay.addWidget(d)
         if count == 1 and props:
             self._inspect_prop(lay, props[0])
         elif count == 1 and lights:
@@ -2479,14 +3386,46 @@ class MapPage(QWidget):
             self._inspect_area(lay, areas[0])
         elif count == 1 and stairs:
             self._inspect_stairs(lay, stairs[0])
+        elif count == 1 and marks:
+            self._inspect_mark(lay, marks[0])
+        elif count == 1 and twinkles:
+            self._inspect_twinkle(lay, twinkles[0])
         elif count and len(edges) == count:
             self._inspect_edges(lay, edges)
-        elif count or self._region:
-            self._inspect_many(lay, pieces, count)
         else:
-            self._inspect_map(lay)
+            self._inspect_many(lay, pieces, count)
+        return True
+
+    def _inspect_nothing(self, lay):
+        self._head(lay, "Nothing selected", "Click something on the map")
+        bl = self._roll(lay, "nothing", "WHAT YOU CAN DO", TEAL2)
+        if bl is not None:
+            for text in ("Pick a tool along the top to build or dress the map; its settings show here.",
+                         "Click a creature, a shape, a light or a mark to change it here. Ctrl+click picks more; "
+                         "drag a box round things to pick them all.",
+                         "Drag the party and monsters on from Turn order. The map itself (light, fog, the picture "
+                         "under it) is on the Map tab."):
+                bl.addWidget(_h(text, TEXT2, FS_SMALL))
+        r = QHBoxLayout(); r.setContentsMargins(12, 8, 12, 12); r.setSpacing(6)
+        for text, i in (("Turn order", 1), ("Map", 2)):
+            b = _btn(text, TEAL, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
+            b.clicked.connect(lambda _c=False, i=i: self._side.setCurrentIndex(i)); r.addWidget(b)
+        r.addStretch(1)
+        lay.addLayout(r)
+
+    def _fill_map_tab(self):
+        old = self._map_host.takeWidget()
+        if old is not None:
+            old.deleteLater()
+        w = QWidget(); w.setObjectName("dmMapBody")
+        lay = QVBoxLayout(w); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0)
+        self._inspect_map(lay)
         lay.addStretch(1)
-        self._inspector_host.setWidget(w)
+        self._map_host.setWidget(w)
+
+    def _refill(self):
+        self._fill_inspector()
+        self._fill_map_tab()
 
     # the pieces of the panel
     def _head(self, lay, title, sub="", buttons=()):
@@ -2501,8 +3440,11 @@ class MapPage(QWidget):
             col.addWidget(s)
         r.addLayout(col, 1)
         for icon, tip, colour, fn in buttons:
-            b = _btn("", colour, variant="ghost", width=32, height=32, min_height0=True, border_alpha=0x55)
-            _icons.set_button_icon(b, icon, 16)
+            if icon is None:        # a word: "Done"
+                b = _btn(tip.split("  ")[0], colour, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
+            else:
+                b = _btn("", colour, variant="ghost", width=32, height=32, min_height0=True, border_alpha=0x55)
+                _icons.set_button_icon(b, icon, 16)
             b.setToolTip(tip); b.setAccessibleName(tip)
             b.clicked.connect(fn)
             r.addWidget(b, 0, Qt.AlignTop)
@@ -2519,7 +3461,7 @@ class MapPage(QWidget):
                           f"text-align:left;padding:0 10px;min-height:32px;max-height:32px;}}"
                           f"QPushButton:hover{{background:{SURF3};}}")
         _icons.set_button_icon(hdr, "chevron_down" if opened else "chevron_right", 14)
-        hdr.clicked.connect(lambda: (self._rolls.__setitem__(key, not opened), self._fill_inspector()))
+        hdr.clicked.connect(lambda: (self._rolls.__setitem__(key, not opened), self._refill()))
         lay.addWidget(hdr)
         if not opened:
             return None
@@ -2645,7 +3587,8 @@ class MapPage(QWidget):
                 items.append(("Piece", self._combo([(f"{g}  {n}", k) for k, n, g in PIECES], e.get("piece", "pawn"),
                                                    lambda k, e=e: self._set_entry(e, "piece", k), "Chess piece")))
             self._grid2(bl, items)
-            self._row(bl, "Carries", self._combo([("No light", None)] + [(n, n) for n, _b, _d in V.LIGHTS],
+            self._row(bl, "Carries", self._combo([("No light", None)] + [(n, n) for n, _b, _d in V.LIGHTS]
+                                                 + [(n, n) for n, _r, _k in V.DARKS],
                                                  pc.get("light"), lambda v, pc=pc: self._set_key(pc, "light", v),
                                                  "Carries a light"))
             if e is not None:
@@ -2783,30 +3726,65 @@ class MapPage(QWidget):
         cube.face_changed.connect(lambda face, st, pr=pr: self._set_face(pr, face, st))
         hl.addWidget(cube)
         lay.addWidget(holder)
-        self._head(lay, pr.get("name") or "Block", f"Block · {M.floor_name(self.map(), pr.get('floor'))}",
-                   [("pencil", "Rename", TEAL, lambda pr=pr: self._rename(pr, "Block")),
+        shape = M.prop_shape(pr)
+        what = M.PROP_SHAPE_NAMES[shape].split(",")[0]
+        self._head(lay, pr.get("name") or what, f"{what} · {M.floor_name(self.map(), pr.get('floor'))}",
+                   [("pencil", "Rename", TEAL, lambda pr=pr: self._rename(pr, what)),
                     ("package", "Duplicate  (Ctrl+D)", TEAL, self.duplicate), self._remove_btn()])
-        bl = self._roll(lay, "size", "SIZE", TEAL2)
+        bl = self._roll(lay, "size", "SHAPE AND SIZE", TEAL2)
         if bl is not None:
-            items = [(label, self._spin(0.5, hi, 2.5, " ft", float(pr.get(key, 5)), label,
-                                        lambda v, pr=pr, key=key: self._set_key(pr, key, round(v, 1)), 1))
-                     for key, label, hi in (("w", "Width", 200), ("d", "Depth", 200), ("h", "Height", 100))]
-            ang = self._spin(0, 359, 15, "°", int(pr.get("angle", 0)), "Turned",
-                             lambda v, pr=pr: self._set_key(pr, "angle", v))
-            ang.setWrapping(True)
-            self._grid2(bl, items + [("Turned", ang)])
-        bl = self._roll(lay, "form", "FORM AND COLOUR", PURP2)
+            self._row(bl, "Shape", self._combo([(M.PROP_SHAPE_NAMES[k], k) for k in M.PROP_SHAPES], shape,
+                                               lambda v, pr=pr: self._set_shape(pr, v), "Shape"))
+
+            def size(key, label, hi):
+                return (label, self._spin(0.5, hi, 2.5, " ft", float(pr.get(key, 5)), label,
+                                          lambda v, pr=pr, key=key: self._set_size(pr, key, round(v, 1)), 1))
+            if M.is_round(pr):
+                self._grid2(bl, [size("w", "Across", 200), size("h", "Height", 100)])
+            else:
+                ang = self._spin(0, 359, 15, "°", int(pr.get("angle", 0)), "Turned",
+                                 lambda v, pr=pr: self._set_key(pr, "angle", v))
+                ang.setWrapping(True)
+                self._grid2(bl, [size("w", "Width", 200), size("d", "Depth", 200), size("h", "Height", 100),
+                                 ("Turned", ang)])
+        bl = self._roll(lay, "form", "FORM AND COLOUR" if shape in ("box", "cylinder") else "COLOUR", PURP2)
         if bl is not None:
-            bl.addWidget(self._combo([(M.PROP_FORM_NAMES[k], k) for k in M.PROP_FORMS] + [("Its own", "")],
-                                     M.prop_form(pr), lambda v, pr=pr: v and self._set_form(pr, v), "Form"))
+            if shape in ("box", "cylinder"):
+                forms = [k for k in M.PROP_FORMS
+                         if shape == "box" or len(set(M.PROP_FORMS[k][0])) == 1]   # a cylinder's all the same
+                bl.addWidget(self._combo([(M.PROP_FORM_NAMES[k], k) for k in forms] + [("Its own", "")],
+                                         M.prop_form(pr), lambda v, pr=pr: v and self._set_form(pr, v), "Form"))
             self._swatches(bl, M.PROP_COLOURS, pr.get("colour"), lambda c, pr=pr: self._set_key(pr, "colour", c))
-        self._help(lay, "On the block above: drag to turn it, click a side or the top to make it solid, "
-                        "see-through (glass, bars, a fence) or open.",
-                   "Drag it on the map to move it; R turns it; Ctrl+D makes another.")
+        self._help(lay, "On the shape above: drag to turn it, click a side or the top to make it solid, "
+                        "see-through (glass, bars, a fence) or open." if shape in ("box", "cylinder") else
+                   "Drag the shape above to turn it. Click it to make it solid, see-through or open all over.",
+                   "A dome is a squashed sphere: make it wider than it's tall. Drag it on the map to move it; "
+                   "R turns it; Ctrl+D makes another.")
         tall = pr.get("h", 0) >= M.SIGHT_FT and "solid" in M.prop_sides(pr)
         self._status(lay, f"Blocks sight: its solid sides are {M.SIGHT_FT} ft or taller" if tall else
                      "Cover: low enough to see and cast over" if pr.get("h", 0) < M.SIGHT_FT else
                      "Nothing solid: it hides nothing", AMBER if tall else None)
+
+    def _set_shape(self, pr, shape):
+        if M.prop_shape(pr) == shape:
+            return
+        self.push_undo()
+        pr["shape"] = shape
+        if M.is_round(pr):
+            pr["d"] = pr["w"] = max(pr["w"], pr["d"])
+            pr["sides"] = [M.prop_sides(pr)[0] if shape == "cylinder" else "solid"] * 4
+        if shape in ("sphere", "cone", "pyramid"):
+            pr["top"] = "solid"
+        self.changed()
+
+    def _set_size(self, pr, key, v):
+        if pr.get(key) == v:
+            return
+        self.push_undo()
+        pr[key] = v
+        if key == "w" and M.is_round(pr):
+            pr["d"] = v
+        self.changed()
 
     def _set_form(self, pr, form):
         sides, top = M.PROP_FORMS[form]
@@ -2815,8 +3793,16 @@ class MapPage(QWidget):
         self.changed()
 
     def _set_face(self, pr, face, state):
-        if face == 4:
+        shape = M.prop_shape(pr)
+        if shape in ("sphere", "cone", "pyramid"):
+            # one surface all over: it's all one state
+            self.push_undo()
+            pr["sides"], pr["top"] = [state] * 4, state
+            self.changed()
+        elif face == 4:
             self._set_key(pr, "top", state)
+        elif shape == "cylinder":
+            self._set_key(pr, "sides", [state] * 4)
         else:
             sides = M.prop_sides(pr)
             sides[face] = state
@@ -2824,23 +3810,74 @@ class MapPage(QWidget):
 
     def _inspect_light(self, lay, lt):
         from dnd_app.core import dm_vision as V
-        self._head(lay, lt.get("name") or "Light", f"Light · {M.floor_name(self.map(), lt.get('floor'))}",
-                   [self._remove_btn()])
+        dark = lt.get("dark")
+        self._head(lay, lt.get("name") or ("Darkness" if dark else "Light"),
+                   f"{'Darkness' if dark else 'Light'} · {M.floor_name(self.map(), lt.get('floor'))}",
+                   [("package", "Duplicate  (Ctrl+D)", TEAL, self.duplicate), self._remove_btn()])
 
         def preset(name, lt=lt):
-            pre = V.light_preset(name)
-            if pre:
+            pre, dk = V.light_preset(name), V.dark_preset(name)
+            if pre or dk:
                 self.push_undo()
-                lt["name"], lt["bright"], lt["dim"] = pre
+                if dk:
+                    lt["name"], lt["bright"], lt["dim"], lt["dark"] = dk[0], dk[1], 0, dk[2]
+                else:
+                    lt["name"], lt["bright"], lt["dim"] = pre
+                    lt.pop("dark", None)
                 self.changed()
-        bl = self._roll(lay, "light", "LIGHT", GOLD2)
+        bl = self._roll(lay, "light", "DARKNESS" if dark else "LIGHT", PURP2 if dark else GOLD2)
         if bl is not None:
-            bl.addWidget(self._combo([(n, n) for n, _b, _d in V.LIGHTS], lt.get("name"), preset, "It is"))
-            self._grid2(bl, [(label, self._spin(0, 300, 5, " ft", int(lt.get(key, 20)), label,
-                                                lambda v, lt=lt, key=key: self._set_key(lt, key, v)))
-                             for key, label in (("bright", "Bright"), ("dim", "Dim beyond"))])
-        self._help(lay, "Bright light out to the first ring, dim light out to the second. Walls stop it. "
-                        "It only matters on a floor that's dim or dark.")
+            box = self._combo([(n, n) for n, _b, _d in V.LIGHTS] + [(n, n) for n, _r, _k in V.DARKS],
+                              lt.get("name"), preset, "It is")
+            box.insertSeparator(len(V.LIGHTS))
+            bl.addWidget(box)
+            if dark:
+                self._row(bl, "Reach", self._spin(5, 300, 5, " ft", int(lt.get("bright", 15)), "Reach",
+                                                  lambda v, lt=lt: self._set_key(lt, "bright", v)))
+            else:
+                self._grid2(bl, [(label, self._spin(0, 300, 5, " ft", int(lt.get(key, 20)), label,
+                                                    lambda v, lt=lt, key=key: self._set_key(lt, key, v)))
+                                 for key, label in (("bright", "Bright"), ("dim", "Dim beyond"))])
+        if dark == "magic":
+            self._help(lay, "No light gets into it and darkvision can't see into it; nobody sees through it. "
+                            "Walls stop it spreading.")
+            self._status(lay, "Blocks all sight, even darkvision", PURP2)
+        elif dark:
+            self._help(lay, "It's dark in there: darkvision sees it in grey, a light carried in lights it. "
+                            "Sight passes through it.")
+        else:
+            self._help(lay, "Bright light out to the first ring, dim light out to the second. Walls stop it. "
+                            "It only matters on a floor that's dim or dark.")
+
+    def _inspect_mark(self, lay, mk):
+        kind, name, colour, _sign = M.mark_style(mk.get("kind"))
+        n = len(mk.get("cells", []))
+        self._head(lay, name, f"Mark · {n} square{'s' if n != 1 else ''}", [self._remove_btn()])
+        bl = self._roll(lay, "mark", "MARK", colour)
+        if bl is not None:
+            self._row(bl, "It is", self._combo([(nm, k) for k, nm, _c, _s in M.MARKS], kind,
+                                               lambda v, mk=mk: self._set_key(mk, "kind", v), "It is"))
+            self._row(bl, "Who", self._combo([("Only you see it", "dm"), ("The players see it too", "all")],
+                                             mk.get("who", "dm"), lambda v, mk=mk: self._set_key(mk, "who", v),
+                                             "Who sees it"))
+            note = QLineEdit(mk.get("note", "")); note.setPlaceholderText("A note (what's there, the DC)")
+            note.setAccessibleName("Note"); note.setMaxLength(80)
+            note.editingFinished.connect(lambda w=note, mk=mk: self._set_key(mk, "note", w.text().strip()))
+            bl.addWidget(note)
+        self._help(lay, "Drag it to move it. Paint more squares with the Mark tool (M); rub some out with "
+                        "\"Rub marks out\".")
+        self._status(lay, "The players see it once you Show players" if mk.get("who") == "all"
+                     else "Only on your map", PURP2 if mk.get("who") == "all" else None)
+
+    def _inspect_twinkle(self, lay, tw):
+        self._head(lay, "Twinkle", f"Hint · {M.floor_name(self.map(), tw.get('floor'))}",
+                   [("package", "Duplicate  (Ctrl+D)", TEAL, self.duplicate), self._remove_btn()])
+        bl = self._roll(lay, "twinkle", "COLOUR", GOLD2)
+        if bl is not None:
+            self._swatches(bl, M.TWINKLE_COLOURS, tw.get("colour"), lambda c, tw=tw: self._set_key(tw, "colour", c))
+        self._help(lay, "It sparkles on the players' map, even in the fog. Drag it to move it; take it away "
+                        "when they've found what it marks.")
+        self._status(lay, "The players see it once you Show players", PURP2)
 
     def _inspect_line(self, lay, ln):
         kind = ln.get("kind", "wall")
@@ -2879,27 +3916,28 @@ class MapPage(QWidget):
         self._inspect_picture(lay)
         bl = self._roll(lay, "players", "PLAYERS' WINDOW", PURP2, False)
         if bl is not None:
-            r = QHBoxLayout(); r.setSpacing(6)
-            for text, fn in (("Open it", self.players.open), ("Show players", self.players.publish)):
-                b = _btn(text, PURPLE, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
-                b.clicked.connect(fn); r.addWidget(b)
-            bl.addLayout(r)
             bl.addWidget(_h("Open it on a second screen or a TV. Change things on your map, then Show players "
                             "(Ctrl+Enter); a new turn shows at once. On their window, right-drag moves the view, "
                             "middle-drag turns it, the wheel zooms, a click pings; Alt+click pings from here. "
                             "F11 there for full screen.", TEXT2, FS_SMALL))
-        bl = self._roll(lay, "help", "HELP AND KEYS", TEXT2, False)
+        bl = self._roll(lay, "maphelp", "HELP AND KEYS", TEXT2, False)
         if bl is not None:
             for title, text in (
-                    ("Build", "Room (B) for ground with walls round it, Wall (W) for the rest, Door (O) to put doors "
-                              "in. Stairs (S) from the bottom step to the top. Add a floor at the top for a storey "
-                              "or a cellar: the floor below shows faintly to line it up."),
-                    ("Fight", "Drag the party and monsters on from the left. Spell area (A): click where it starts, "
-                              "drag to aim; it stays until removed. Select a piece for its hit points, conditions "
-                              "and size."),
+                    ("Build", "Room (B) for ground with walls round it, Wall (W) for the rest; doors (O) go in "
+                              "with the Wall tool. Stairs and slopes (S) are with the Room tool: drag from the bottom "
+                              "step to the top. Add a floor (+ at the bottom left) "
+                              "for a storey or a cellar: the floor below shows faintly to line it up."),
+                    ("Dress", "Ground (F) lays water, mud, lava and other hazards. Shape (K) puts down crates, "
+                              "pillars, domes and other shapes; Environment (G) trees and bushes. Light (L) puts down "
+                              "lights, or darkness."),
+                    ("Fight", "Drag the party and monsters on from Turn order. Spell area (A): click where it "
+                              "starts, drag to aim; it stays until removed. Select a piece for its hit points, "
+                              "conditions and size."),
+                    ("Hints", "Mark (M) paints squares for you (a trap, something odd) or for the players too. "
+                              "Twinkle (N) puts a glint on their map to show them where to look."),
                     ("Keys", "Ctrl+click: add to the selection · Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+D · Ctrl+Z undo, "
                              "Ctrl+Y redo · Delete · R turn · arrows nudge · wheel zooms · right-drag moves the "
-                             "view · middle-drag turns it · Page Up / Down: floors")):
+                             "view · middle-drag turns it (in 3D, tilts it too) · Page Up / Down: floors · Ctrl+3: 3D")):
                 bl.addWidget(_h(title, TEXT, FS_SMALL, True))
                 bl.addWidget(_h(text, TEXT2, FS_SMALL))
 
