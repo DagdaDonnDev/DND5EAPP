@@ -77,7 +77,9 @@ TOOLS = (("select", "Select", "V", "Pick, move, Ctrl+click for more, drag a box 
                                  "As tall as a person or more, it hides what's behind it"),
          ("door", "Door", "O", "Click a wall to make it a door; click a door to make it a wall again"),
          ("stairs", "Stairs", "S", "Drag from the bottom of the stairs to the top"),
-         ("area", "Spell area", "A", "Click where it starts, drag to aim it"),
+         ("area", "Spell area", "A", "Click where it starts, drag to aim it. One cast from the caster "
+                                     "(Thunderwave, Burning Hands): press on them, or anywhere for whoever's turn "
+                                     "it is; it starts at the edge of their space"),
          ("light", "Light", "L", "Click to put down a light (a torch on the wall, a campfire) or darkness"),
          ("fog", "Fog", "H", "Drag a box to show the players squares (or hide them again)"),
          ("mark", "Mark", "M", "Paint squares to remember them: a trap, a hazard, something odd. Only you see "
@@ -723,8 +725,15 @@ class Board:
             fm = QFontMetricsF(f)
             txt = a.get("name") or "Area"
             tw = fm.horizontalAdvance(txt) + 8
-            box = QRectF(o.x() - tw / 2, o.y() - s * 0.2 - fm.height() - 2, tw, fm.height() + 2)
-            p.save(); self.upright(p, view, o)
+            if a["shape"] in ("sphere", "cylinder"):
+                at = o                          # (over its middle, which is its point of origin)
+                box = QRectF(o.x() - tw / 2, o.y() - s * 0.2 - fm.height() - 2, tw, fm.height() + 2)
+            else:
+                # in the middle of it, clear of whoever it starts from
+                pts = M.area_outline(a)
+                at = view.to_s(sum(x for x, _y in pts) / len(pts), sum(y for _x, y in pts) / len(pts))
+                box = QRectF(at.x() - tw / 2, at.y() - (fm.height() + 2) / 2, tw, fm.height() + 2)
+            p.save(); self.upright(p, view, at)
             p.setPen(Qt.NoPen); p.setBrush(QColor(0, 0, 0, 160)); p.drawRoundedRect(box, 4, 4)
             p.setPen(QColor("#ffffff")); p.drawText(box, Qt.AlignCenter, txt)
             p.restore()
@@ -1743,6 +1752,7 @@ class MapPage(QWidget):
             self.refresh()
 
     def refresh(self):
+        M.follow_casters(self.map() or {})
         self._prune()
         self._fill_top()
         self._fill_pieces()
@@ -2627,10 +2637,25 @@ class MapPage(QWidget):
             a["name"] = "Area"
         a["shape"] = self._shape.currentData()
         a["size"] = self._size.value()
+        # a spell cast from the caster's own space starts from them: the one
+        # pressed on, else the one whose turn it is
+        caster = None
+        if name in M.FROM_CASTER:
+            caster = M.piece_at(self.map(), self.fid(), *origin)
+            if caster is None:
+                caster = self._turn_piece()
+                if caster is not None and caster.get("floor") != self.fid():
+                    caster = None
+        if caster is not None:
+            origin = M.piece_centre(caster)
         dx, dy = at[0] - origin[0], at[1] - origin[1]
         if math.hypot(dx, dy) > 0.3:
             step = 90 if a["shape"] == "cube" else 15
             a["angle"] = round(math.degrees(math.atan2(dy, dx)) / step) * step % 360
+        if caster is not None:
+            a["x"], a["y"] = M.caster_origin(caster, a["shape"], a["angle"])
+            a["from"], a["follows"] = caster["id"], name in M.MOVES_WITH_CASTER
+            a["from_at"] = [caster["x"], caster["y"], caster.get("floor")]
         return a
 
     def pick_tool(self, key):
@@ -3624,13 +3649,27 @@ class MapPage(QWidget):
                 ang = self._spin(0, 359, 15, "°", int(a.get("angle", 0)), "Aim", lambda v, a=a: self._set_area(a, "angle", v))
                 ang.setWrapping(True)
                 items.append(("Aim", ang))
+            if a["shape"] == "cube":
+                # (its point of origin can be anywhere on the face it starts from)
+                most = int(a["size"] // 2 // 5 * 5)
+                items.append(("Along its face", self._spin(-most, most, 5, " ft", int(a.get("shift", 0)),
+                                                           "Slide the cube along the face its point of origin is on",
+                                                           lambda v, a=a: self._set_area(a, "shift", v))))
             self._grid2(bl, items)
+            caster = next((p for p in self.map()["pieces"] if p["id"] == a.get("from")), None)
+            if caster is not None:
+                who = self.record(caster)[2]
+                self._check(bl, f"Moves with {who}", a.get("follows"),
+                            lambda on, a=a: self._set_area(a, "follows", bool(on)),
+                            "It goes where its caster goes (Spirit Guardians)")
         bl = self._roll(lay, "look", "LOOK", PURP2)
         if bl is not None:
             self._swatches(bl, M.AREA_COLOURS, a.get("colour"), lambda c, a=a: self._set_area(a, "colour", c))
             self._check(bl, "Walls stop it", not a.get("through"), lambda on, a=a: self._set_area(a, "through", not on),
                         "On for a spell that spreads from a point (Fireball); off for one put where the "
                         "caster chooses (Wall of Fire, Web)")
+            self._check(bl, "Blocks sight", M.area_opaque(a), lambda on, a=a: self._set_area(a, "opaque", bool(on)),
+                        "Nobody sees through it (a wall of fire is opaque): on both maps, and for the players' fog")
             self._check(bl, "Hidden from the players", a.get("hidden"),
                         lambda on, a=a: self._set_area(a, "hidden", bool(on)))
         cells = self.canvas.board.area_cells(self.map(), a)
@@ -3648,14 +3687,53 @@ class MapPage(QWidget):
                 bl.addLayout(r)
             else:
                 bl.addWidget(_h("No one is in it.", TEXT2, FS_SMALL))
+        self._caster_path(lay, a)
         self._help(lay, "Drag its dot to move it. R turns it.")
         self._status(lay, f"{len(cells)} squares")
+
+    def _turn_piece(self):
+        turn = self.ctx()["turn"]
+        if turn is None:
+            return None
+        key = "pc" if turn[0] == "pc" else "entry"
+        return next((p for p in self.map()["pieces"] if p.get(key) == turn[1]), None)
+
+    def _caster_path(self, lay, a):
+        """For a spell put where its caster chooses (a wall, a web): can the
+        one whose turn it is reach where it goes? Total cover in the way
+        means no (the DM's call round corners, so it only says)."""
+        if not a.get("through"):
+            return
+        pc = self._turn_piece()
+        if pc is None or pc.get("floor") != a.get("floor"):
+            return
+        who = self.record(pc)[2]
+        cx, cy = M.piece_centre(pc)
+        paths = M.paths_to_area(self.map(), a, cx, cy)
+        blocked = [ft for clear, ft in paths if not clear]
+        if len(paths) == 1:
+            to = "where it goes"
+        elif len(blocked) == 2:
+            to = "either end"
+        else:
+            to = f"the end {blocked[0] if blocked else 0} ft away"
+        if blocked:
+            self._status(lay, f"No clear path from {who} (whose turn it is) to {to}: a wall or a closed door "
+                              "is in the way.", AMBER)
+        else:
+            feet = " and ".join(str(ft) for _c, ft in paths)
+            self._status(lay, f"{who} (whose turn it is) has a clear path to "
+                              f"{'both ends' if len(paths) == 2 else 'it'} ({feet} ft away).", TEAL2)
 
     def _set_area(self, a, key, value):
         if a.get(key) == value:
             return
         self.push_undo()
         a[key] = value
+        caster = next((p for p in self.map()["pieces"] if p["id"] == a.get("from")), None)
+        if caster is not None and key in ("angle", "shape") and a.get("from_at") == [caster["x"], caster["y"], caster.get("floor")]:
+            # (still where it was cast from: it starts from the caster's edge that way)
+            a["x"], a["y"] = M.caster_origin(caster, a["shape"], a.get("angle", 0))
         self.changed()
 
     def _inspect_stairs(self, lay, s):
@@ -3931,7 +4009,8 @@ class MapPage(QWidget):
                               "pillars, domes and other shapes; Environment (G) trees and bushes. Light (L) puts down "
                               "lights, or darkness."),
                     ("Fight", "Drag the party and monsters on from Turn order. Spell area (A): click where it "
-                              "starts, drag to aim; it stays until removed. Select a piece for its hit points, "
+                              "starts, drag to aim; it stays until removed. Thunderwave and the like start at the "
+                              "edge of their caster's space. Select a piece for its hit points, "
                               "conditions and size."),
                     ("Hints", "Mark (M) paints squares for you (a trap, something odd) or for the players too. "
                               "Twinkle (N) puts a glint on their map to show them where to look."),

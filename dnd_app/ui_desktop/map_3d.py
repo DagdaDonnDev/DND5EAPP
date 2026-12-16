@@ -93,7 +93,25 @@ Item {
     function moved() { tick++; Qt.callLater(function() { tick++ }) }   // (again once the view has its new size)
     onYawChanged: moved(); onPitchChanged: moved(); onDistChanged: moved(); onTargetChanged: moved()
     onWidthChanged: moved(); onHeightChanged: moved()
-    function aim(x, y, z, d, yw, pt) { target = Qt.vector3d(x, y, z); dist = d; yaw = yw; pitch = pt }
+    // the camera goes to a new view smoothly (now: at once, as when the view first opens)
+    function aim(x, y, z, d, yw, pt, now) {
+        glide.stop()
+        yw = yaw + ((((yw - yaw) % 360) + 540) % 360) - 180      // (the short way round)
+        if (now) { target = Qt.vector3d(x, y, z); dist = d; yaw = yw; pitch = pt; return }
+        glide.toTarget = Qt.vector3d(x, y, z); glide.toDist = d; glide.toYaw = yw; glide.toPitch = pt
+        glide.start()
+    }
+    ParallelAnimation {
+        id: glide
+        property vector3d toTarget
+        property real toDist
+        property real toYaw
+        property real toPitch
+        Vector3dAnimation { target: root; property: "target"; to: glide.toTarget; duration: 420; easing.type: Easing.OutCubic }
+        NumberAnimation { target: root; property: "dist"; to: glide.toDist; duration: 420; easing.type: Easing.OutCubic }
+        NumberAnimation { target: root; property: "yaw"; to: glide.toYaw; duration: 420; easing.type: Easing.OutCubic }
+        NumberAnimation { target: root; property: "pitch"; to: glide.toPitch; duration: 420; easing.type: Easing.OutCubic }
+    }
     function ground(mx, my, gy) {
         var a = view.mapTo3DScene(Qt.vector3d(mx, my, 0))
         var b = view.mapTo3DScene(Qt.vector3d(mx, my, 100))
@@ -118,20 +136,38 @@ Item {
             eulerRotation: Qt.vector3d(root.pitch, root.yaw, 0)
             PerspectiveCamera { id: cam; z: root.dist; clipNear: 0.05; clipFar: 3000; fieldOfView: 40 }
         }
-        DirectionalLight { eulerRotation: Qt.vector3d(-58, -35, 0); brightness: 1.05
-                           ambientColor: Qt.rgba(0.36, 0.36, 0.4, 1) }
-        DirectionalLight { eulerRotation: Qt.vector3d(-22, 145, 0); brightness: 0.3 }
+        // high over the camera's usual side, and a weaker fill from behind
+        DirectionalLight { eulerRotation: Qt.vector3d(-55, -30, 0); brightness: 0.85
+                           ambientColor: Qt.rgba(0.28, 0.29, 0.33, 1)
+                           castsShadow: true; shadowFactor: 45; shadowMapQuality: Light.ShadowMapQualityVeryHigh
+                           // (sized for this scene: a square is 1 unit, where Quick 3D expects 100)
+                           shadowMapFar: root.dist * 3; shadowBias: 0.05; pcfFactor: 0.02
+                           softShadowQuality: Light.PCF8 }
+        DirectionalLight { eulerRotation: Qt.vector3d(-25, 150, 0); brightness: 0.3; color: "#e8ecf5" }
+
+        // the table it all stands on: a pool of light under the map, fading into the dark
+        Model {
+            source: "#Rectangle"
+            eulerRotation.x: -90
+            position: Qt.vector3d(mimic.centre.x, mimic.groundY, mimic.centre.z)
+            scale: Qt.vector3d(mimic.groundSize / 100, mimic.groundSize / 100, 1)
+            castsShadows: false
+            receivesShadows: false
+            materials: PrincipledMaterial { lighting: PrincipledMaterial.NoLighting
+                                            baseColorMap: Texture { textureData: mimic.groundTex } }
+        }
 
         Model { objectName: "solid"; pickable: true
                 materials: PrincipledMaterial { vertexColorsEnabled: true; roughness: 0.95; metalness: 0
                                                 cullMode: Material.NoCulling } }
-        Model { objectName: "glass"
+        Model { objectName: "glass"; castsShadows: false
                 materials: PrincipledMaterial { vertexColorsEnabled: true; roughness: 0.35; metalness: 0
                                                 alphaMode: PrincipledMaterial.Blend; cullMode: Material.NoCulling
                                                 depthDrawMode: Material.NeverDepthDraw } }
         Model {
             visible: mimic.pictureOn
             source: "#Rectangle"
+            castsShadows: false
             eulerRotation.x: -90
             position: mimic.picturePos
             scale: mimic.pictureScale
@@ -227,29 +263,70 @@ Item {
         }
     }
 
-    // names over the pieces
+    // names over the pieces: laid out together, so none sits on another
+    FontMetrics { id: fm; font.pixelSize: 12; font.bold: true }
+    function labelText(d) { return d.name + (d.hp ? "  " + d.hp : "") }
+    function rank(d) { return d.turn ? 0 : d.sel ? 1 : d.kind === "checker" ? 2 : 3 }
+    property var spots: { root.tick; return placeLabels(mimic.labels ? mimic.pieces : []) }
+    function placeLabels(ps) {
+        var spots = [], order = []
+        for (var i = 0; i < ps.length; i++) {
+            var d = ps[i]
+            var p = view.mapFrom3DScene(Qt.vector3d(d.x, d.y + d.top + 0.1, d.z))
+            var w = fm.advanceWidth(labelText(d)) + 22, h = fm.height + 6
+            var want = p.z > 0 && !d.dim && (rank(d) < 3 || root.dist < 16)
+            spots.push({ show: false, ax: p.x, ay: p.y, x: p.x - w / 2, y: p.y - h - 3, w: w, h: h, depth: p.z })
+            if (want) order.push(i)
+        }
+        order.sort(function(a, b) { var r = rank(ps[a]) - rank(ps[b]); return r ? r : spots[a].depth - spots[b].depth })
+        var placed = []
+        for (var k = 0; k < order.length; k++) {
+            var s = spots[order[k]], clear = false
+            for (var tries = 0; tries < 5 && !clear; tries++) {
+                clear = true
+                for (var j = 0; j < placed.length; j++) {
+                    var o = placed[j]
+                    if (s.x < o.x + o.w + 3 && o.x < s.x + s.w + 3 && s.y < o.y + o.h + 3 && o.y < s.y + s.h + 3) {
+                        s.y = o.y - s.h - 3; clear = false; break
+                    }
+                }
+            }
+            s.show = clear || rank(ps[order[k]]) < 2
+            if (s.show) placed.push(s)
+        }
+        return spots
+    }
     Repeater {
         model: mimic.labels ? mimic.pieces : []
-        delegate: Rectangle {
+        delegate: Item {
+            id: lab
             required property var modelData
-            property vector3d p: { root.tick; return view.mapFrom3DScene(Qt.vector3d(modelData.x,
-                modelData.y + (modelData.kind === "checker" ? 1.15 : 1.85 * modelData.scale), modelData.z)) }
-            visible: p.z > 0 && !modelData.dim && (modelData.kind === "checker" || modelData.sel || modelData.turn
-                                                     || root.dist < 14)
-            x: p.x - width / 2
-            y: p.y - height - 4
-            width: t.implicitWidth + 10
-            height: t.implicitHeight + 4
-            radius: 4
-            color: "#cc0d1015"
-            border.color: modelData.turn ? "#fcc419" : (modelData.sel ? "#22b8cf" : "transparent")
-            Text {
-                id: t
-                anchors.centerIn: parent
-                text: modelData.name + (modelData.hp ? "  " + modelData.hp : "")
-                color: modelData.down ? "#ff8787" : "#f1f3f5"
-                font.pixelSize: 12
-                font.bold: true
+            required property int index
+            property var spot: root.spots[index] || ({ show: false, x: 0, y: 0, w: 0, h: 0, ax: 0, ay: 0 })
+            visible: spot.show === true
+            Rectangle {     // (a stalk down to its piece, when pushed up out of another's way)
+                visible: lab.spot.ay - (lab.spot.y + lab.spot.h) > 6
+                x: lab.spot.ax - 0.5; y: lab.spot.y + lab.spot.h
+                width: 1; height: Math.max(0, lab.spot.ay - lab.spot.y - lab.spot.h)
+                color: "#8090a0b0"
+            }
+            Rectangle {
+                x: lab.spot.x; y: lab.spot.y; width: lab.spot.w; height: lab.spot.h
+                radius: 5
+                color: "#e60d1015"
+                border.width: 1
+                border.color: lab.modelData.turn ? "#fcc419" : (lab.modelData.sel ? "#22b8cf" : "#33ffffff")
+                Rectangle {     // (whose side: the class colour, or the enemy's, or an ally's)
+                    width: 6; height: 6; radius: 3
+                    x: 7; anchors.verticalCenter: parent.verticalCenter
+                    color: lab.modelData.kind === "checker" ? lab.modelData.colour : lab.modelData.rim
+                }
+                Text {
+                    x: 17; anchors.verticalCenter: parent.verticalCenter
+                    text: root.labelText(lab.modelData)
+                    color: lab.modelData.down ? "#ff8787" : "#f1f3f5"
+                    font: fm.font
+                }
             }
         }
     }
@@ -259,6 +336,7 @@ Item {
         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
         hoverEnabled: false
         onPressed: function(e) {
+            glide.stop()
             root.last = Qt.point(e.x, e.y)
             root.forceActiveFocus()
             if (e.button !== Qt.LeftButton) return
@@ -297,6 +375,7 @@ Item {
             }
         }
         onWheel: function(w) {
+            glide.stop()
             root.dist = Math.max(3, Math.min(400, root.dist * Math.pow(0.88, w.angleDelta.y / 120)))
         }
     }
@@ -328,8 +407,12 @@ class Bridge(QObject):
         self._pic_key = None
         self._pic_pos, self._pic_scale = QVector3D(), QVector3D(1, 1, 1)
         self._floor_y = 0.0
+        self._ground_y = -0.31
+        self._centre = QVector3D()
         self._labels = True
         self._back = QColor("#0d1015")
+        self._ground_tex = None
+        self._ground_size = 100.0
 
     # read by the scene
     def _get_pieces(self): return self._pieces
@@ -342,6 +425,10 @@ class Bridge(QObject):
     def _get_floor_y(self): return self._floor_y
     def _get_labels(self): return self._labels
     def _get_back(self): return self._back
+    def _get_ground_tex(self): return self._ground_tex
+    def _get_ground_size(self): return self._ground_size
+    def _get_ground_y(self): return self._ground_y
+    def _get_centre(self): return self._centre
 
     pieces = Property("QVariantList", _get_pieces, notify=changed)
     twinkles = Property("QVariantList", _get_twinkles, notify=changed)
@@ -353,6 +440,10 @@ class Bridge(QObject):
     floorY = Property(float, _get_floor_y, notify=changed)
     labels = Property(bool, _get_labels, notify=changed)
     back = Property(QColor, _get_back, notify=changed)
+    groundTex = Property(QObject, _get_ground_tex, notify=changed)
+    groundSize = Property(float, _get_ground_size, notify=changed)
+    groundY = Property(float, _get_ground_y, notify=changed)
+    centre = Property(QVector3D, _get_centre, notify=changed)
 
     @Slot(str, result=QObject)
     def chess(self, name):
@@ -402,14 +493,60 @@ def _keep(obj, anchor=None):
 
 M_GLYPHS = ("pawn", "knight", "bishop", "rook", "queen", "king")
 _CHESS = None
+_HEIGHTS = {}
+
+
+def _chess_data():
+    global _CHESS
+    if _CHESS is None:
+        _CHESS = (json.loads((MODELS / "chess_pieces.json").read_text()), (MODELS / "chess_pieces.bin").read_bytes())
+    return _CHESS
+
+
+def chess_height(name):
+    """How tall a chess piece stands, at scale 1 (its base at 0)."""
+    if name not in _HEIGHTS:
+        import struct
+        index, data = _chess_data()
+        off, n = index.get(name, index["pawn"])
+        vals = struct.unpack_from(f"<{n * 6}f", data, off)
+        _HEIGHTS[name] = max(vals[1::6])
+    return _HEIGHTS[name]
+
+
+def _piece_top(p):
+    """Where a piece's name goes, above its base."""
+    s = p.get("scale", 1.0)
+    if p.get("kind") == "checker":
+        return 0.3 if p.get("down") else 1.0
+    return 0.45 * s if p.get("down") else chess_height(p.get("piece", "pawn")) * s * 1.05
+
+
+def _ground_image(back, size=256):
+    """The table under the map: a soft pool of light, lighter in the middle,
+    the background's own colour at its edge (so it has no edge to see)."""
+    from PySide6.QtGui import QPainter, QRadialGradient
+    k = 0.07
+    mid = QColor.fromRgbF(back.redF() + (0.55 - back.redF()) * k, back.greenF() + (0.58 - back.greenF()) * k,
+                          back.blueF() + (0.64 - back.blueF()) * k)
+    img = QImage(size, size, QImage.Format_RGB32)
+    img.fill(back)
+    g = QRadialGradient(size / 2, size / 2, size / 2)
+    for at in range(11):                    # (eased, so there's no ring where it ends)
+        t = at / 10
+        f = (1 - t) ** 2 * (1 + 2 * t)
+        g.setColorAt(t, QColor.fromRgbF(back.redF() + (mid.redF() - back.redF()) * f,
+                                        back.greenF() + (mid.greenF() - back.greenF()) * f,
+                                        back.blueF() + (mid.blueF() - back.blueF()) * f))
+    p = QPainter(img)
+    p.fillRect(img.rect(), g)
+    p.end()
+    return img
 
 
 def _chess_geometry(name):
-    global _CHESS
     from PySide6.QtQuick3D import QQuick3DGeometry
-    if _CHESS is None:
-        _CHESS = (json.loads((MODELS / "chess_pieces.json").read_text()), (MODELS / "chess_pieces.bin").read_bytes())
-    index, data = _CHESS
+    index, data = _chess_data()
     off, n = index[name]
     raw = data[off:off + n * 24]
     g = QQuick3DGeometry()
@@ -527,6 +664,7 @@ def _widget_class():
 
         def set_back(self, colour):
             self.bridge._back = QColor(colour)
+            self.bridge._ground_tex = _keep(_texture(_ground_image(self.bridge._back)), self.anchor)
 
         def set_labels(self, on):
             self.bridge._labels = bool(on)
@@ -546,7 +684,12 @@ def _widget_class():
             fy = sc.get("floor_y", 0.0)
             b = self.bridge
             b._floor_y = 0.0
-            b._pieces = sc["pieces"]
+            b._pieces = [dict(p, top=_piece_top(p)) for p in sc["pieces"]]
+            b._ground_y = sc.get("ground_y", -0.31)
+            b._centre = QVector3D(*sc["centre"])
+            b._ground_size = max(40.0, sc["extent"] * 3.2)
+            if b._ground_tex is None:
+                b._ground_tex = _keep(_texture(_ground_image(b._back)), self.anchor)
             b._twinkles = sc["twinkles"]
             b._lights = sc["lights"]
             pic = sc.get("picture_image")
@@ -571,7 +714,15 @@ def _widget_class():
                 return
             cx, _cy, cz = sc["centre"]
             ext = max(6.0, sc["extent"])
-            self.rootObject().aim(cx, 0.0, cz, ext * 1.45, -20.0, -52.0)
+            first = not getattr(self, "_framed", False)
+            self._framed = True
+            self.rootObject().aim(cx, 0.0, cz, ext * 1.4, -20.0, -52.0, first)
+
+        def glide(self, x, z, dist=None, yaw=None, pitch=None):
+            """Move the camera smoothly to look at (x, z); what's left out stays."""
+            r = self.rootObject()
+            r.aim(x, 0.0, z, r.property("dist") if dist is None else dist,
+                  r.property("yaw") if yaw is None else yaw, r.property("pitch") if pitch is None else pitch, False)
 
         def portrait_image(self, key):
             return self.owner.portrait_image(key)

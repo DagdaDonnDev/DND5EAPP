@@ -90,6 +90,7 @@ def merged_segments(m, fid, kinds=("wall", "door")) -> list:
     if "wall" in kinds:
         # traced walls, and trees and bushes, which hide what's behind them
         segs += M.line_segments(m, fid, ("wall", "foliage")) + M.prop_segments(m, fid)
+        segs += M.area_sight_segments(m, fid)       # a wall of fire, and the like
     return segs
 
 

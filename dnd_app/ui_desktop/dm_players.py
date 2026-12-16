@@ -556,9 +556,8 @@ class PlayersLink:
         if pc is not None:
             self.window.canvas.centre_on(*M.piece_centre(pc))
             if self.three_d and self.window.view3d is not None:
-                from PySide6.QtGui import QVector3D
                 x, y = M.piece_centre(pc)
-                self.window.view3d.rootObject().setProperty("target", QVector3D(x, 0, y))
+                self.window.view3d.glide(x, y)
 
     def set_3d(self, on):
         self.three_d = bool(on)
@@ -570,9 +569,9 @@ class PlayersLink:
             return
         mine, theirs = self.page.view3d if self.page.in_3d() else None, self.window.view3d
         if self.three_d and mine is not None and theirs is not None:
-            a, b = mine.rootObject(), theirs.rootObject()
-            for k in ("yaw", "pitch", "dist", "target"):
-                b.setProperty(k, a.property(k))
+            a = mine.rootObject()
+            t = a.property("target")
+            theirs.glide(t.x(), t.z(), a.property("dist"), a.property("yaw"), a.property("pitch"))
         else:
             self.window.canvas.copy_view(self.page.canvas)
 

@@ -85,6 +85,13 @@ AREA_PRESETS = (
 # spells that make a wall or fill a space where the caster puts them,
 # rather than spreading out from a point: walls don't cut them short
 THROUGH_WALLS = {"Wall of Fire", "Web", "Moonbeam", "Silence", "Darkness", "Hunger of Hadar"}
+# spells nobody sees through once they're up (a wall of fire is opaque)
+BLOCKS_SIGHT = {"Wall of Fire"}
+# spells cast from the caster's own space ("Self (15-foot cube)"): a cube, a
+# cone or a line starts at the edge of their space (so they aren't in it), a
+# sphere is round them; and the ones that go where the caster goes
+FROM_CASTER = {"Thunderwave", "Burning Hands", "Cone of Cold", "Lightning Bolt", "Spirit Guardians"}
+MOVES_WITH_CASTER = {"Spirit Guardians"}
 LINE_KINDS = ("wall", "cliff", "foliage")
 LINE_NAMES = {"wall": "Wall, rock (stops moving and seeing)",
               "cliff": "Cliff, ledge, fence (stops moving, not seeing)",
@@ -417,7 +424,95 @@ def clear_line(ax, ay, bx, by, segs) -> bool:
 def area_from_preset(name, fid, x, y, angle=0.0) -> dict:
     p = next((p for p in AREA_PRESETS if p[0] == name), None) or ("Area", "sphere", 20, 5, "#e8590c")
     return {"id": new_id(), "floor": fid, "name": p[0], "shape": p[1], "size": p[2], "width": p[3],
-            "colour": p[4], "x": x, "y": y, "angle": angle, "through": p[0] in THROUGH_WALLS}
+            "colour": p[4], "x": x, "y": y, "angle": angle, "through": p[0] in THROUGH_WALLS,
+            "opaque": p[0] in BLOCKS_SIGHT}
+
+
+def area_opaque(a) -> bool:
+    """Nobody sees through it (an older map's Wall of Fire, from its name)."""
+    return a.get("opaque", a.get("name") in BLOCKS_SIGHT)
+
+
+def area_sight_segments(m, fid) -> list:
+    """What the opaque spell areas on a floor block sight with: a line's
+    middle (a wall of fire), or the rim of anything else (a ring of fire)."""
+    segs = []
+    for a in m.get("areas", []):
+        if a.get("floor") != fid or not area_opaque(a):
+            continue
+        if a["shape"] == "line":
+            (ax, ay), (bx, by) = area_points(a)
+            segs.append((ax, ay, bx, by))
+        else:
+            poly = area_outline(a)
+            segs += [(*poly[i], *poly[(i + 1) % len(poly)]) for i in range(len(poly))]
+    return segs
+
+
+def area_points(a) -> list:
+    """Where the caster puts it: both ends of a line (a wall's ends), else
+    its point of origin."""
+    if a["shape"] != "line":
+        return [(a["x"], a["y"])]
+    s = a["size"] / SQUARE_FT
+    ang = math.radians(a.get("angle", 0))
+    return [(a["x"], a["y"]), (a["x"] + s * math.cos(ang), a["y"] + s * math.sin(ang))]
+
+
+def paths_to_area(m, a, x, y) -> list:
+    """From (x, y) (a caster's square's middle), for each of area_points():
+    (clear, feet away). Not clear: total cover in the way (a wall, a closed
+    door, a window), so the caster can't put it there."""
+    segs = blocking_segments(m, a.get("floor", "f0"))
+    return [(clear_line(x, y, px, py, segs), int(round(math.hypot(px - x, py - y) * SQUARE_FT / 5)) * 5)
+            for px, py in area_points(a)]
+
+
+def caster_origin(pc, shape, angle):
+    """Where an area cast from a creature starts: the middle of its space
+    for a sphere or a cylinder, else the point on the edge of its space the
+    area goes out from (a corner, for a cone aimed corner-ways)."""
+    cx, cy = piece_centre(pc)
+    if shape in ("sphere", "cylinder"):
+        return cx, cy
+    n = SIZE_SQUARES.get(pc.get("size", "Medium"), 1)
+    ux, uy = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    t = (n / 2) / max(abs(ux), abs(uy))
+    return round(cx + ux * t, 6), round(cy + uy * t, 6)
+
+
+def piece_at(m, fid, x, y):
+    """The piece whose space a point is in, on a floor."""
+    return next((pc for pc in reversed(m["pieces"]) if pc.get("floor") == fid and
+                 (math.floor(x), math.floor(y)) in piece_cells(pc)), None)
+
+
+def follow_casters(m) -> bool:
+    """Areas that go with their caster (Spirit Guardians) move as far as
+    the caster has since they were last looked at. True if any moved."""
+    moved = False
+    for a in m.get("areas", []):
+        if not (a.get("from") and a.get("follows")):
+            continue
+        pc = next((p for p in m["pieces"] if p["id"] == a["from"]), None)
+        if pc is None:
+            continue
+        now = [pc["x"], pc["y"], pc.get("floor")]
+        was = a.get("from_at")
+        if was and was != now:
+            a["x"] += now[0] - was[0]; a["y"] += now[1] - was[1]; a["floor"] = now[2]
+            moved = True
+        a["from_at"] = now
+    return moved
+
+
+def cube_shift(a) -> float:
+    """How far a cube is slid along the face its point of origin is on, in
+    squares (the origin can be anywhere on that face)."""
+    if a["shape"] != "cube":
+        return 0.0
+    half = a["size"] / SQUARE_FT / 2
+    return max(-half, min(half, a.get("shift", 0) / SQUARE_FT))
 
 
 def area_outline(a) -> list:
@@ -437,7 +532,9 @@ def area_outline(a) -> list:
         hw = a.get("width", 5) / SQUARE_FT / 2
         return [(x + hw * vx, y + hw * vy), (x + s * ux + hw * vx, y + s * uy + hw * vy),
                 (x + s * ux - hw * vx, y + s * uy - hw * vy), (x - hw * vx, y - hw * vy)]
-    # cube: the origin on the middle of one face, the cube out from it
+    # cube: the origin on one face (its middle, or slid along it), the cube out from it
+    sh = cube_shift(a)
+    x, y = x + sh * vx, y + sh * vy
     return [(x + s / 2 * vx, y + s / 2 * vy), (x + s * ux + s / 2 * vx, y + s * uy + s / 2 * vy),
             (x + s * ux - s / 2 * vx, y + s * uy - s / 2 * vy), (x - s / 2 * vx, y - s / 2 * vy)]
 
@@ -483,7 +580,8 @@ def area_cells(m, a) -> set:
                 vx, vy = -math.sin(ang), math.cos(ang)
                 along = (px - ox) * vx + (py - oy) * vy
                 half = (a.get("width", 5) if shape == "line" else a["size"]) / SQUARE_FT / 2
-                along = max(-half, min(half, along))
+                sh = cube_shift(a)
+                along = max(-half + sh, min(half + sh, along))
                 ox, oy = ox + along * vx - 0.01 * math.cos(ang), oy + along * vy - 0.01 * math.sin(ang)
             if a.get("through") or clear_line(ox, oy, px, py, segs):
                 out.add((cx, cy))

@@ -34,21 +34,21 @@ DOOR_H = 1.4          # 7 ft
 SILL, LINTEL = 0.6, 1.4      # a window's
 FT = 1 / M.SQUARE_FT
 
-TERRAIN = {"floor": "#5a606b", "difficult": "#6d5a40", "water": "#2a6f9e", "deep": "#16477a",
+TERRAIN = {"floor": "#3d424b", "difficult": "#6d5a40", "water": "#2a6f9e", "deep": "#16477a",
            "mud": "#5e4a2c", "ice": "#a9d3e6", "lava": "#d9480f", "acid": "#5c940d", "pit": "#0b0c0e"}
 DIP = {"water": -0.12, "deep": -0.2, "mud": -0.08, "lava": -0.15, "acid": -0.12}
 PIT = -1.2
 BASE = "#2b2f36"
-WALL = "#d6d9de"
+WALL = "#c3c7ce"
 DOOR = "#b9783a"
 GLASS = "#74c0fc"
 CLIFF = "#a87a4c"
-HEDGE = "#2f7d3a"
-LEAF = ("#2b8a3e", "#37a14d")
-TRUNK = "#6b4a2b"
-ENEMY = "#7a1f24"
+HEDGE = "#28512f"
+LEAF = ("#24502c", "#2e6136")
+TRUNK = "#5a3f27"
+ENEMY = "#a3313a"
 ENEMY_RIM = "#e03131"
-ALLY = "#1f6a34"
+ALLY = "#2f8a4a"
 ALLY_RIM = "#51cf66"
 SHADE = {"bright": 1.0, "dim": 0.62, "grey": 0.5}
 UNSEEN = 0.22          # the DM looking through a piece's eyes: what it can't see
@@ -71,17 +71,21 @@ class Mesh:
 
     def tri(self, a, b, c, col, n=None, out=None):
         """out: a point inside the shape, for the normal to face away from."""
+        ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+        cross = (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
         if n is None:
-            ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
-            vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
-            n = (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
-            ln = math.sqrt(n[0] ** 2 + n[1] ** 2 + n[2] ** 2) or 1.0
-            n = (n[0] / ln, n[1] / ln, n[2] / ln)
+            ln = math.sqrt(cross[0] ** 2 + cross[1] ** 2 + cross[2] ** 2) or 1.0
+            n = (cross[0] / ln, cross[1] / ln, cross[2] / ln)
             if out is not None:
                 mx, my, mz = ((a[0] + b[0] + c[0]) / 3 - out[0], (a[1] + b[1] + c[1]) / 3 - out[1],
                               (a[2] + b[2] + c[2]) / 3 - out[2])
                 if n[0] * mx + n[1] * my + n[2] * mz < 0:
                     n = (-n[0], -n[1], -n[2])
+        # wound anticlockwise as seen from the side the normal faces: Qt takes
+        # that side as the front, and shades a back face with its normal turned round
+        if cross[0] * n[0] + cross[1] * n[1] + cross[2] * n[2] < 0:
+            b, c = c, b
         for p in (a, b, c):
             self.v.extend((p[0], p[1], p[2], n[0], n[1], n[2], *col))
 
@@ -381,7 +385,8 @@ def _stairs(solid, m, fid, base, known=None):
 
 
 def _area_volume(glass, a, cells_y=0.0):
-    col = rgba(a.get("colour") or "#e8590c", 0.22)
+    # (one nobody sees through, a wall of fire, looks it)
+    col = rgba(a.get("colour") or "#e8590c", 0.5 if M.area_opaque(a) else 0.22)
     s = a["size"] * FT
     shape = a["shape"]
     ang = math.radians(a.get("angle", 0))
@@ -515,13 +520,21 @@ def build(m, fid, *, area_cells=None, seen=None, known=None, shown=None, low_wal
               for lt in m.get("lights", []) if dm and lt.get("floor") == fid and not lt.get("dark")]
     img = next((f.get("image") for f in m["floors"] if f["id"] == fid), None)
     centre, extent = (m["w"] / 2, 0.0, m["h"] / 2), max(m["w"], m["h"])
-    if known:                               # (the players' camera frames what they've seen, not the whole map)
-        xs = [c[0] for c in known]
-        zs = [c[1] for c in known]
+    # the camera frames what's there: what the players have seen, or for the
+    # DM the ground built on this floor (not the empty rest of the grid)
+    # (a floor made over a picture: the whole picture is the map)
+    frame = known if known else ({tuple(map(int, k.split(","))) for k in m["cells"].get(fid, {})}
+                                 if known is None and not img else None)
+    if frame:
+        xs = [c[0] for c in frame]
+        zs = [c[1] for c in frame]
         x0, x1, z0, z1 = min(xs), max(xs) + 1, min(zs), max(zs) + 1
         centre, extent = ((x0 + x1) / 2, 0.0, (z0 + z1) / 2), max(x1 - x0, z1 - z0, 8)
+    # the table under it: just below the ground's slab, or the bottom of its deepest pit
+    low = min([PIT if t == "pit" else DIP.get(t, 0.0) for t in m["cells"].get(fid, {}).values()] + [0.0])
+    ground_y = min(-0.3, low) - 0.01
     return {"solid": solid.v, "glass": glass.v, "pieces": pieces, "twinkles": twinkles, "lights": lights,
-            "picture": img, "centre": centre, "extent": extent}
+            "picture": img, "centre": centre, "extent": extent, "ground_y": ground_y}
 
 
 def bounds(v):
