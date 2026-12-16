@@ -34,9 +34,9 @@ import json
 import math
 
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QColor, QCursor, QDrag, QFont, QFontMetricsF, QLinearGradient,
+from PySide6.QtGui import (QBrush, QColor, QCursor, QDrag, QFont, QFontMetricsF, QImage, QLinearGradient,
                            QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient)
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QAbstractButton, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea,
                                QSizePolicy, QSpinBox, QStackedWidget, QStyle, QStyledItemDelegate, QTabWidget,
                                QToolButton, QVBoxLayout, QWidget)
@@ -53,6 +53,94 @@ PIECE_MIME = "application/x-mimic-dm-piece"
 VOID = "#0d1015"
 TERRAIN_FILL = {"floor": "#3b4049", "difficult": "#4a3f30", "water": "#1d4e72", "deep": "#0f2f52",
                 "mud": "#4a3b24", "ice": "#8fb8cc", "lava": "#b23a0e", "acid": "#4f7f12", "pit": "#050607"}
+# how far past the map's edge things can be built (it grows to fit them)
+REACH = 40
+GOLD_LIT, CHARCOAL = "#f2b33d", "#2a2a2a"     # a campfire lit, and put out
+# what dry ground looks like (M.LOOKS), on the board
+LOOK_FILL = {"stone": "#5a5e66", "cobbles": "#56524c", "planks": "#6b4a2e", "dirt": "#4f3d2a", "grass": "#355a2b",
+             "sand": "#9c8456", "gravel": "#66625a", "snow": "#9aa5b1", "rug": "#6e2a30"}
+_LOOK_TILES = {}
+
+
+def look_tile(look, px, variant=0) -> QPixmap:
+    """One square of a look, px across: its colour and a light pattern
+    (slabs, boards, tufts...). A few variants so a floor doesn't repeat."""
+    key = (look, px, variant)
+    if key in _LOOK_TILES:
+        return _LOOK_TILES[key]
+    import random
+    rng = random.Random(hash((look, variant)) & 0xffff)
+    base = QColor(LOOK_FILL.get(look, "#3b4049"))
+    pm = QPixmap(px, px); pm.fill(base)
+    p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
+    u = float(px)
+    lw = max(1.0, u / 40)
+
+    def shade(k):
+        return base.lighter(k) if k >= 100 else base.darker(200 - k)
+    if look == "stone":
+        cut = (0.55, 0.35) if variant % 2 else (0.4, 0.65)
+        for row, c in enumerate(cut):
+            y0 = row * u / 2
+            for x0, x1 in ((0, c * u), (c * u, u)):
+                p.fillRect(QRectF(x0, y0, x1 - x0, u / 2), shade(rng.randint(90, 112)))
+        p.setPen(QPen(base.darker(150), lw))
+        p.drawLine(QPointF(0, u / 2), QPointF(u, u / 2))
+        p.drawLine(QPointF(cut[0] * u, 0), QPointF(cut[0] * u, u / 2))
+        p.drawLine(QPointF(cut[1] * u, u / 2), QPointF(cut[1] * u, u))
+        p.drawLine(QPointF(0, 0), QPointF(u, 0)); p.drawLine(QPointF(0, 0), QPointF(0, u))
+    elif look == "cobbles":
+        p.fillRect(QRectF(0, 0, u, u), base.darker(135)); p.setPen(Qt.NoPen)
+        n = 3
+        for i in range(n):
+            for j in range(n):
+                cx = (i + 0.5 + rng.uniform(-0.1, 0.1)) * u / n
+                cy = (j + 0.5 + rng.uniform(-0.1, 0.1)) * u / n
+                p.setBrush(shade(rng.randint(95, 125)))
+                p.drawEllipse(QPointF(cx, cy), u / n * 0.42, u / n * 0.38)
+    elif look == "planks":
+        n = 4
+        for i in range(n):
+            p.fillRect(QRectF(0, i * u / n, u, u / n), shade(rng.randint(88, 115)))
+        p.setPen(QPen(base.darker(165), lw))
+        for i in range(n + 1):
+            p.drawLine(QPointF(0, i * u / n), QPointF(u, i * u / n))
+        for i in range(n):
+            x = rng.uniform(0.15, 0.85) * u
+            p.drawLine(QPointF(x, i * u / n), QPointF(x, (i + 1) * u / n))
+    elif look in ("dirt", "sand", "gravel", "snow"):
+        p.setPen(Qt.NoPen)
+        many = {"dirt": 14, "sand": 18, "gravel": 26, "snow": 8}[look]
+        for _ in range(many):
+            p.setBrush(shade(rng.choice((75, 80, 120, 125)) if look != "snow" else rng.choice((108, 112))))
+            r = u * rng.uniform(0.02, 0.05 if look != "gravel" else 0.07)
+            p.drawEllipse(QPointF(rng.uniform(0, u), rng.uniform(0, u)), r, r)
+        if look == "sand":
+            p.setPen(QPen(base.lighter(118), lw)); p.setBrush(Qt.NoBrush)
+            y = rng.uniform(0.3, 0.7) * u
+            path = QPainterPath(QPointF(0, y))
+            path.cubicTo(QPointF(u * 0.33, y - u * 0.1), QPointF(u * 0.66, y + u * 0.1), QPointF(u, y))
+            p.drawPath(path)
+    elif look == "grass":
+        for _ in range(11):
+            x, y = rng.uniform(0.08, 0.92) * u, rng.uniform(0.15, 0.95) * u
+            p.setPen(QPen(shade(rng.choice((78, 125, 135))), lw))
+            h = u * rng.uniform(0.06, 0.11)
+            p.drawLine(QPointF(x, y), QPointF(x - h * 0.5, y - h))
+            p.drawLine(QPointF(x, y), QPointF(x + h * 0.4, y - h))
+    elif look == "rug":
+        p.setPen(QPen(base.lighter(135), lw)); p.setBrush(Qt.NoBrush)
+        c = u / 2
+        p.drawPolygon(QPolygonF([QPointF(c, u * 0.15), QPointF(u * 0.85, c), QPointF(c, u * 0.85), QPointF(u * 0.15, c)]))
+        p.setPen(Qt.NoPen); p.setBrush(base.lighter(125))
+        p.drawEllipse(QPointF(c, c), u * 0.06, u * 0.06)
+    p.end()
+    if len(_LOOK_TILES) > 400:
+        _LOOK_TILES.clear()
+    _LOOK_TILES[key] = pm
+    return pm
+
+
 # on a picture only what plays differently is tinted, this strongly
 TERRAIN_TINT = {"water": 120, "deep": 170, "mud": 130, "ice": 120, "lava": 170, "acid": 150, "pit": 170}
 WALL = "#e9ecef"
@@ -71,11 +159,11 @@ TOOLS = (("select", "Select", "V", "Pick, move, Ctrl+click for more, drag a box 
          ("wall", "Wall", "W", "Click corner to corner (straight or at 45°); Esc or right-click to stop"),
          ("trace", "Trace", "T", "Click point to point for a wall, cliff or treeline at any angle, along a "
                                  "picture; double-click, Enter or right-click to finish; click the first point "
-                                 "to close it. Shift keeps to the grid corners"),
+                                 "to close it. It snaps lightly onto walls close by (Alt: no snap); Shift keeps to the grid corners"),
          ("tree", "Environment", "G", "Click to put a tree or bush: it hides what's behind it"),
          ("block", "Shape", "K", "Click to put down a crate, a pillar, a dome...; drag for one of your own size. "
                                  "As tall as a person or more, it hides what's behind it"),
-         ("door", "Door", "O", "Click a wall to make it a door; click a door to make it a wall again"),
+         ("door", "Door", "O", "Click on or near a wall to make it a door (it snaps to the wall); click a door to make it a wall again"),
          ("stairs", "Stairs", "S", "Drag from the bottom of the stairs to the top"),
          ("area", "Spell area", "A", "Click where it starts, drag to aim it. One cast from the caster "
                                      "(Thunderwave, Burning Hands): press on them, or anywhere for whoever's turn "
@@ -119,6 +207,41 @@ def _mix(a, b, t):
     ca, cb = QColor(a), QColor(b)
     return QColor(round(ca.red() + (cb.red() - ca.red()) * t), round(ca.green() + (cb.green() - ca.green()) * t),
                   round(ca.blue() + (cb.blue() - ca.blue()) * t))
+
+
+# colours offered for scenery that may be recoloured: stone, earth, wood, moss
+MODEL_COLOURS = ("#6e6e6e", "#3d3d3d", "#5d6b78", "#c4b08a", "#b07a4a", "#8a4b3a",
+                 "#7a5a3c", "#4a3622", "#5f7a3a", "#d8d2c4")
+
+
+def _model_pix(data: bytes, key, tint=None) -> QPixmap:
+    """A model's stored picture, in the colour it's been given."""
+    from dnd_app.core import dm_decor
+    pix = QPixmap(); pix.loadFromData(data, "PNG")
+    tf = dm_decor.tinter(key, tint)
+    if pix.isNull() or tf is None:
+        return pix
+    img = pix.toImage().convertToFormat(QImage.Format_ARGB32)
+    for yy in range(img.height()):
+        for xx in range(img.width()):
+            px = img.pixel(xx, yy)
+            a = px >> 24 & 255
+            if a:
+                r, g, b = tf(px >> 16 & 255, px >> 8 & 255, px & 255)
+                img.setPixel(xx, yy, a << 24 | r << 16 | g << 8 | b)
+    return QPixmap.fromImage(img)
+
+
+def _two_lines(name: str, width: int = 12) -> str:
+    """Break a long name for the picker grid: at the comma if there is one, else at the middle space."""
+    if len(name) <= width:
+        return name
+    if ", " in name:
+        a, b = name.split(", ", 1)
+        return f"{a}\n{b}"
+    words = name.split()
+    best = min(range(1, len(words)), key=lambda i: abs(len(" ".join(words[:i])) - len(name) / 2), default=0)
+    return " ".join(words[:best]) + "\n" + " ".join(words[best:]) if best else name
 
 
 def pc_size(char) -> str:
@@ -227,7 +350,7 @@ class Board:
         if ctx.get("lights"):
             for lt in m.get("lights", []):
                 if lt.get("floor") == fid:
-                    self._light(p, view, lt, ("light", lt["id"]) in ctx["sel"])
+                    self._light(p, view, lt, ("light", lt["id"]) in ctx["sel"], m, fid)
         if ctx.get("fog"):
             ctx["fog"](p, view)
         if marks == "shared":
@@ -274,6 +397,8 @@ class Board:
     def _cells(self, p, view, m, fid, on_picture=False):
         s = view.scale
         p.setPen(Qt.NoPen)
+        lk = m.get("looks", {}).get(fid, {})
+        px = max(4, int(round(s)))
         for k, t in m["cells"].get(fid, {}).items():
             x, y = map(int, k.split(","))
             r = QRectF(view.to_s(x, y), view.to_s(x + 1, y + 1)).adjusted(-0.3, -0.3, 0.3, 0.3)
@@ -285,10 +410,17 @@ class Board:
                 if c.alpha():
                     p.fillRect(r, c)
             else:
-                p.fillRect(r, QColor(TERRAIN_FILL.get(t, TERRAIN_FILL["floor"])))
+                look = lk.get(k) if t in M.HAS_LOOK else None
+                if look and s >= 10:
+                    p.drawPixmap(r, look_tile(look, px, (x * 7 + y * 13) % 3), QRectF(0, 0, px, px))
+                elif look:
+                    p.fillRect(r, QColor(LOOK_FILL.get(look, TERRAIN_FILL["floor"])))
+                else:
+                    p.fillRect(r, QColor(TERRAIN_FILL.get(t, TERRAIN_FILL["floor"])))
             if t == "difficult" and s >= 10:
                 p.save(); p.setClipRect(r)
-                p.setPen(QPen(QColor("#e0a458" if on_picture else "#7a6646"), max(1.0, s / 22)))
+                p.setPen(QPen(QColor("#e0a458" if on_picture else QColor(20, 14, 8, 150) if lk.get(k)
+                                     else "#7a6646"), max(1.0, s / 22)))
                 for i in range(-2, 3):
                     o = i * s / 2
                     p.drawLine(QPointF(r.left() + o, r.bottom()), QPointF(r.left() + o + s, r.top()))
@@ -411,6 +543,9 @@ class Board:
         dashed, legs where a top stands on them, its name and height."""
         s = view.scale
         shape = M.prop_shape(pr)
+        if shape == "model":
+            self._prop_model(p, view, pr, chosen)
+            return
         if shape != "box":
             self._prop_shape(p, view, pr, chosen, shape)
             self._prop_label(p, view, pr, chosen)
@@ -453,6 +588,40 @@ class Board:
             p.setPen(Qt.NoPen); p.setBrush(col.darker(200))
             for q in pts:
                 p.drawRect(QRectF(c + (q - c) * 0.9 - QPointF(r, r), c + (q - c) * 0.9 + QPointF(r, r)))
+        self._prop_label(p, view, pr, chosen)
+
+    def _prop_model(self, p, view, pr, chosen):
+        """A ready-made model (a tree, a rock) seen from above: its outline
+        in its colour, edged as a Shape is, turned and sized with it. A tall
+        tree is its trunk, its crown just faint (see dm_decor.trunk_only).
+        Something that burns (a campfire) has a gold middle while it's lit,
+        charcoal once it's out."""
+        from dnd_app.core import dm_decor
+        s = view.scale
+        col = QColor(pr.get("tint") or pr.get("colour") or "#808080")
+        whole = QPolygonF([view.to_s(x, y) for x, y in dm_decor.outline(pr, whole=True)])
+        if dm_decor.trunk_only(pr):
+            # the crown, overhead: a wash and a dashed edge; the trunk is what's in the way
+            wash = QColor(col); wash.setAlpha(70)
+            p.setPen(QPen(QColor(SELECT) if chosen else col.lighter(140), max(1.5, s * 0.05), Qt.DashLine))
+            p.setBrush(wash); p.drawPolygon(whole)
+            trunk = QPolygonF([view.to_s(x, y) for x, y in M.prop_outline(pr)])
+            bark = QColor("#6b4a2e")
+            p.setPen(self._side_pen(s, chosen, bark, "solid")); p.setBrush(bark)
+            box = trunk.boundingRect()
+            if box.width() < 6:         # (never smaller than a dot)
+                p.drawEllipse(box.center(), 3, 3)
+            else:
+                p.drawPolygon(trunk)
+        else:
+            p.setPen(self._side_pen(s, chosen, col, "solid")); p.setBrush(col)
+            p.drawPolygon(whole)
+        if pr.get("light"):
+            lit = pr.get("lit", True)
+            r = max(3.0, min(pr["w"], pr["d"]) / M.SQUARE_FT * s * 0.22)
+            p.setPen(QPen(QColor("#7a4a08" if lit else "#0b0b0b"), max(1.5, s * 0.05)))
+            p.setBrush(QColor(GOLD_LIT if lit else CHARCOAL))
+            p.drawEllipse(view.to_s(pr["x"], pr["y"]), r, r)
         self._prop_label(p, view, pr, chosen)
 
     def _side_pen(self, s, chosen, col, state):
@@ -532,25 +701,72 @@ class Board:
             p.setPen(QColor("#ffffff")); p.drawText(box, Qt.AlignCenter, txt)
             p.restore()
 
-    def _light(self, p, view, lt, chosen):
+    def reach(self, m, fid, x, y, ft):
+        """The outline a light or darkness reaches, cut short by walls, as a
+        polygon in squares (worked out again only when it or the walls change)."""
+        from dnd_app.core import dm_vision as V
+        walls = self._wall_key(m, fid)
+        key = (fid, round(x, 3), round(y, 3), ft)
+        hit = self._areas.get(("reach",) + key)
+        if hit is None or hit[0] != walls:
+            if self._areas.get(("segs", fid), (None,))[0] != walls:
+                self._areas[("segs", fid)] = (walls, V.merged_segments(m, fid))
+            pts = V.reach_outline(x, y, ft / M.SQUARE_FT, self._areas[("segs", fid)][1])
+            hit = (walls, pts)
+            if len(self._areas) > 600:          # (a light dragged about leaves a trail of old ones)
+                for k in [k for k in self._areas if k[0] == "reach"]:
+                    del self._areas[k]
+            self._areas[("reach",) + key] = hit
+        return hit[1]
+
+    def _wall_key(self, m, fid):
+        return json.dumps([m["edges"].get(fid, {}), m.get("lines", {}).get(fid, []),
+                           [pr for pr in m.get("props", []) if pr.get("floor") == fid],
+                           [a for a in m.get("areas", []) if a.get("floor") == fid and M.area_opaque(a)]],
+                          sort_keys=True, default=str)
+
+    def _reach_ring(self, p, view, m, fid, lt, ft, pen):
+        """A light's reach as a ring, or as far as it gets past the walls."""
+        p.setPen(pen)
+        if m is None:
+            r = ft / M.SQUARE_FT * view.scale
+            p.drawEllipse(view.to_s(lt["x"], lt["y"]), r, r)
+            return
+        pts = self.reach(m, fid, lt["x"], lt["y"], ft)
+        if pts:
+            p.drawPolygon(QPolygonF([view.to_s(x, y) for x, y in pts]))
+
+    def _light(self, p, view, lt, chosen, m=None, fid=None):
         """A light put down: a flame, its bright and dim reach (DM only); or
-        darkness: a black disc and its reach."""
+        darkness: a black disc and its reach. Given the map, the reach stops
+        at the walls, as the light does."""
         s = view.scale
         c = view.to_s(lt["x"], lt["y"])
+        on = lt.get("lit", True) is not False
         if lt.get("dark"):
-            rr = lt.get("bright", 15) / M.SQUARE_FT * s
             ring = QColor("#b197fc" if lt["dark"] == "magic" else "#868e96")
-            p.setBrush(Qt.NoBrush); p.setPen(QPen(ring, 1.4, Qt.DashLine)); p.drawEllipse(c, rr, rr)
+            p.setBrush(Qt.NoBrush)
+            if on:
+                self._reach_ring(p, view, m, fid, lt, lt.get("bright", 15), QPen(ring, 1.4, Qt.DashLine))
+            else:
+                ring = QColor("#495057")
             r = max(5.0, s * 0.22)
             p.setPen(QPen(QColor(SELECT) if chosen else ring, 2 if chosen else 1.4))
             p.setBrush(QColor("#000000")); p.drawEllipse(c, r, r)
             p.setPen(Qt.NoPen); p.setBrush(ring); p.drawEllipse(c + QPointF(r * 0.3, -r * 0.3), r * 0.35, r * 0.35)
             return
-        rb = lt.get("bright", 20) / M.SQUARE_FT * s
-        rd = rb + lt.get("dim", 20) / M.SQUARE_FT * s
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(252, 196, 25, 120), 1.2, Qt.DashLine)); p.drawEllipse(c, rb, rb)
-        p.setPen(QPen(QColor(252, 196, 25, 70), 1.2, Qt.DotLine)); p.drawEllipse(c, rd, rd)
+        bright = lt.get("bright", 20)
+        r = max(5.0, s * 0.22)
+        if not on:      # put out: no light, a charcoal middle
+            p.setPen(QPen(QColor(SELECT if chosen else "#000000"), 2 if chosen else 1))
+            p.setBrush(QColor("#495057")); p.drawEllipse(c, r, r)
+            p.setPen(Qt.NoPen); p.setBrush(QColor(CHARCOAL)); p.drawEllipse(c, r * 0.45, r * 0.45)
+            return
+        if bright > 0:
+            self._reach_ring(p, view, m, fid, lt, bright, QPen(QColor(252, 196, 25, 120), 1.2, Qt.DashLine))
+        self._reach_ring(p, view, m, fid, lt, bright + lt.get("dim", 20),
+                         QPen(QColor(252, 196, 25, 70), 1.2, Qt.DotLine))
         r = max(5.0, s * 0.22)
         p.setPen(QPen(QColor(SELECT if chosen else "#000000"), 2 if chosen else 1))
         p.setBrush(QColor(TURN)); p.drawEllipse(c, r, r)
@@ -822,6 +1038,38 @@ class Board:
 
 # ── the canvas ──────────────────────────────────────────────────────────────
 
+class OnOff(QAbstractButton):
+    """An on/off switch: a pill with its knob at one end and On or Off at
+    the other (the same one for every light)."""
+
+    def __init__(self, on, name, tip=""):
+        super().__init__()
+        self.setCheckable(True); self.setChecked(bool(on))
+        self.setFixedSize(68, 28); self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName(name)
+        if tip:
+            self.setToolTip(tip)
+
+    def sizeHint(self):
+        return QSize(68, 28)
+
+    def paintEvent(self, _e):
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+        on = self.isChecked()
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.setPen(QPen(QColor(GOLD if self.hasFocus() else BORDER2), 2 if self.hasFocus() else 1))
+        p.setBrush(QColor(GOLD if on else SURF3)); p.drawRoundedRect(r, 13, 13)
+        k = r.height() - 6
+        knob = QRectF(r.right() - k - 3 if on else r.left() + 3, r.top() + 3, k, k)
+        p.setPen(Qt.NoPen); p.setBrush(QColor(BG if on else TEXT2)); p.drawEllipse(knob)
+        f = QFont(self.font()); f.setPixelSize(FS_SMALL); f.setBold(True); p.setFont(f)
+        p.setPen(QColor(BG if on else TEXT))
+        text = QRectF(r.left() + 8, r.top(), r.width() - k - 14, r.height()) if on else \
+            QRectF(knob.right() + 4, r.top(), r.right() - knob.right() - 10, r.height())
+        p.drawText(text, Qt.AlignCenter, "On" if on else "Off")
+
+
 class MapCanvas(QWidget):
     """The map you build on and run the fight on."""
 
@@ -869,6 +1117,28 @@ class MapCanvas(QWidget):
         w = self.to_w(*u)
         self.ox += at.x() - w.x(); self.oy += at.y() - w.y()
 
+    def moved_by(self, dx, dy):
+        """Everything on the map moved dx, dy squares (it grew left or up):
+        move the view with it, so nothing seems to jump."""
+        a = math.radians(self.rot)
+        ux, uy = dx * self.scale, dy * self.scale
+        self.ox -= ux * math.cos(a) - uy * math.sin(a)
+        self.oy -= ux * math.sin(a) + uy * math.cos(a)
+        self.update()
+
+    def _outside_grid(self, p, m):
+        """Faint squares past the map's edge: there's room to build there."""
+        if self.scale < 9 or not m.get("grid", True):
+            return
+        pts = [self.to_u(QPointF(x, y)) for x in (0, self.width()) for y in (0, self.height())]
+        x0 = max(-REACH, math.floor(min(q[0] for q in pts))); x1 = min(m["w"] + REACH, math.ceil(max(q[0] for q in pts)))
+        y0 = max(-REACH, math.floor(min(q[1] for q in pts))); y1 = min(m["h"] + REACH, math.ceil(max(q[1] for q in pts)))
+        p.setPen(QPen(QColor(255, 255, 255, 12), 1))
+        for x in range(x0, x1 + 1):
+            p.drawLine(self.to_s(x, y0), self.to_s(x, y1))
+        for y in range(y0, y1 + 1):
+            p.drawLine(self.to_s(x0, y), self.to_s(x1, y))
+
     def fit(self):
         m = self.page.map()
         if not m or self.width() < 50:
@@ -910,6 +1180,7 @@ class MapCanvas(QWidget):
             return
         p.translate(self.ox, self.oy)
         p.rotate(self.rot)
+        self._outside_grid(p, m)
         self.board.paint(p, self, self.page.ctx())
         self._paint_tool(p, m)
         from dnd_app.ui_desktop.dm_players import paint_pings
@@ -954,6 +1225,12 @@ class MapCanvas(QWidget):
                 if len(pts) > 2 and math.hypot(hx - self._trace[0][0], hy - self._trace[0][1]) < 0.35:
                     p.setPen(QPen(QColor(SELECT), 2)); p.drawEllipse(pts[0], 9, 9)    # click to close it
             p.setPen(QPen(QColor(SELECT), 2)); p.drawEllipse(hov, 4, 4)
+            if getattr(self, "_trace_snap", None):     # it's snapped on: show where
+                p.setPen(QPen(QColor(TURN), 2)); p.setBrush(Qt.NoBrush)
+                if self._trace_snap == "end":
+                    p.drawRect(QRectF(hov.x() - 7, hov.y() - 7, 14, 14))
+                else:
+                    p.drawEllipse(hov, 8, 8)
         if d and d.get("kind") == "fog":
             x0, y0, x1, y1 = self._cell_rect(d["start"], (hx, hy))
             col = QColor(TURN if self.page.fog_show() else "#868e96")
@@ -962,7 +1239,7 @@ class MapCanvas(QWidget):
             p.drawRect(QRectF(self.to_s(x0, y0), self.to_s(x1, y1)))
         if self.tool == "light" and not d:
             self.board._light(p, self, {**self.page.light_preset(), "x": math.floor(hx) + 0.5,
-                                        "y": math.floor(hy) + 0.5}, True)
+                                        "y": math.floor(hy) + 0.5}, True, self.page.map(), self.page.fid())
         if self.tool == "twinkle" and not d:
             self.board._twinkle(p, self, {"x": round(hx * 2) / 2, "y": round(hy * 2) / 2,
                                           "colour": self.page.twinkle_colour()}, True)
@@ -980,7 +1257,11 @@ class MapCanvas(QWidget):
             if pr:
                 self.board._prop(p, self, pr, True)
                 self._tag(p, self.to_s(hx, hy), f"{pr['w']:g} × {pr['d']:g} ft")
-        if self.tool == "tree" and not d:
+        if self.tool == "tree" and not d and self.page.env_model():
+            p.setOpacity(0.6)
+            self.board._prop_model(p, self, self.page.model_at(hx, hy, preview=True), False)
+            p.setOpacity(1.0)
+        elif self.tool == "tree" and not d:
             a = self.page.tree_at(hx, hy)
             fill = QColor("#2b8a3e"); fill.setAlpha(110)
             p.setPen(QPen(QColor(LEAF), 1.4, Qt.DashLine)); p.setBrush(fill)
@@ -1005,8 +1286,9 @@ class MapCanvas(QWidget):
             p.setPen(QPen(QColor(SELECT), 2)); p.setBrush(Qt.NoBrush)
             p.drawEllipse(c, 4, 4)
         if self.tool in ("door", "erase") and not d:
-            near = M.nearest_edge(hx, hy)
-            if near and near[1] < 0.3:
+            near = (M.door_spot(self.page.map(), self.page.fid(), hx, hy) if self.tool == "door"
+                    else M.nearest_edge(hx, hy))
+            if near and near[1] < (1.1 if self.tool == "door" else 0.3):
                 a, b = M.edge_points(near[0])
                 p.setPen(QPen(QColor(SELECT if self.tool == "door" else "#ff6b6b"), max(3.0, s * 0.16),
                               Qt.SolidLine, Qt.RoundCap))
@@ -1058,9 +1340,20 @@ class MapCanvas(QWidget):
         p.restore()
 
     def _snap_trace(self, x, y):
+        """Where a traced point lands: Shift keeps to grid corners; else it's
+        pulled gently onto a wall's end or line close by (Alt: not at all)."""
         from PySide6.QtWidgets import QApplication
-        if QApplication.keyboardModifiers() & Qt.ShiftModifier:
+        mods = QApplication.keyboardModifiers()
+        self._trace_snap = None
+        if mods & Qt.ShiftModifier:
             return (round(x), round(y))
+        if not mods & Qt.AltModifier:
+            # a fifth of a square to an end, a tenth to a line; never more than a few pixels on screen
+            px = 1 / max(self.scale, 1)
+            hit = M.wall_snap(self.page.map(), self.page.fid(), x, y, min(0.2, 14 * px), min(0.1, 8 * px))
+            if hit:
+                self._trace_snap = hit[1]
+                return hit[0]
         return (round(x * 20) / 20, round(y * 20) / 20)
 
     def finish_trace(self):
@@ -1074,8 +1367,9 @@ class MapCanvas(QWidget):
         x0, x1 = sorted((math.floor(a[0]), math.floor(b[0])))
         y0, y1 = sorted((math.floor(a[1]), math.floor(b[1])))
         m = self.page.map()
-        x0, y0 = max(0, x0), max(0, y0)
-        x1, y1 = min(m["w"], x1 + 1), min(m["h"], y1 + 1)
+        # past the map's edge is fine (it grows to fit), within reason
+        x0, y0 = max(-REACH, x0), max(-REACH, y0)
+        x1, y1 = min(m["w"] + REACH, x1 + 1), min(m["h"] + REACH, y1 + 1)
         return x0, y0, max(x0, x1), max(y0, y1)
 
     def _stairs_from(self, a, b):
@@ -1175,7 +1469,10 @@ class MapCanvas(QWidget):
             elif not self._trace or pt != tuple(self._trace[-1]):
                 self._trace.append(pt)
         elif t == "tree":
-            page.add_tree(ux, uy)
+            if page.env_model():
+                page.add_model(ux, uy)
+            else:
+                page.add_tree(ux, uy)
         elif t == "block":
             self._drag = {"kind": "block", "start": (ux, uy)}
         elif t in ("calib", "measure"):
@@ -1206,8 +1503,8 @@ class MapCanvas(QWidget):
                 self._chain = c
             self._drag = {"kind": "wall", "start": c}
         elif t == "door":
-            near = M.nearest_edge(ux, uy)
-            if near and near[1] < 0.3:
+            near = M.door_spot(page.map(), page.fid(), ux, uy)      # (snaps to a wall nearby)
+            if near:
                 page.toggle_door(near[0])
         elif t == "area":
             o = (round(ux * 2) / 2, round(uy * 2) / 2)
@@ -1310,6 +1607,7 @@ class MapCanvas(QWidget):
             self._pan = None
             self.setCursor(Qt.ArrowCursor if self.tool == "select" else Qt.CrossCursor)
             if not moved and e.button() == Qt.RightButton:
+                hit = self.hit(ux, uy) if not e.modifiers() & Qt.ShiftModifier else None
                 if self._trace:
                     self.finish_trace()
                 elif self._chain is not None:
@@ -1317,6 +1615,11 @@ class MapCanvas(QWidget):
                     self.update()
                 elif self.tool in HINTS:
                     self.page.pick_tool("select")
+                elif hit and hit[0] == "piece":
+                    # through its eyes (again: back to the whole map)
+                    self.page.set_eyes(None if self.page.eyes_id == hit[1] else hit[1])
+                elif self.page.eyes_id and not e.modifiers() & Qt.ShiftModifier:
+                    self.page.set_eyes(None)
                 else:
                     self._context_menu(ux, uy, e.globalPosition().toPoint())
             return
@@ -1457,6 +1760,8 @@ class MapCanvas(QWidget):
             page.nudge_picture(dx, dy); return
         if key in (Qt.Key_Delete, Qt.Key_Backspace):
             page.delete_selection(); return
+        if key == Qt.Key_Escape and page.eyes_id and not self._chain and not self._drag:
+            page.set_eyes(None); return
         if key == Qt.Key_Escape:
             if self._chain is not None or self._drag:
                 self._chain = None; self._drag = None
@@ -1639,7 +1944,8 @@ class MapPage(QWidget):
         self._compact = False
         self.view3d = None          # the 3D view, once asked for
         self._3d = False
-        self._eyes3d = False        # 3D: what the selected piece sees
+        self.eyes_id = None         # right-clicked: the piece whose eyes the map is shown through
+        self._eyes_cache = (None, None)
         self._low_walls = False
         self._drag3d = None
         self._build_tool_options()
@@ -1654,6 +1960,7 @@ class MapPage(QWidget):
         body.addWidget(self._build_side())
         root.addLayout(body, 1)
         self._build_huds()
+        self._build_eyes_hud()
         self.pick_tool("select")
         self.refresh()
         self.players_state()
@@ -1692,6 +1999,15 @@ class MapPage(QWidget):
         ctx = {"m": self.map(), "fid": self.fid(), "entry": self.entry, "record": self.record,
                "char": self.screen._char, "stats": self.screen._stats, "sel": self.sel, "turn": turn,
                "lights": True, "marks": "all", "dark_fill": (150, 90)}
+        eyes = self.eyes_piece()
+        if eyes is not None:
+            # through its eyes: only what it sees, and only who it sees
+            from dnd_app.ui_desktop.dm_players import paint_fog
+            seen = self.eyes_seen(eyes)
+            ctx.update(lights=False, marks="shared",
+                       fog=lambda p, view: paint_fog(p, view, self.map(), seen, set(), True),
+                       show_piece=lambda pc: pc["id"] == eyes["id"] or bool(M.piece_cells(pc) & seen.keys()))
+            return ctx
         snap = self.players.snap
         if self.players.preview and snap is not None and snap.map_id == self.map()["id"] and snap.fid == self.fid():
             from dnd_app.ui_desktop.dm_players import paint_fog
@@ -1744,7 +2060,13 @@ class MapPage(QWidget):
             self._restore(self._redo.pop(), self._undo)
 
     def changed(self, everything=False):
-        """After any change: save, redraw, and refresh what shows it."""
+        """After any change: grow the map to fit what's on it, save, redraw,
+        and refresh what shows it."""
+        m = self.map()
+        if m:
+            dx, dy = M.grow_to_fit(m)
+            if dx or dy:
+                self.canvas.moved_by(dx, dy)
         self.screen._save()
         if everything:
             self.screen.refresh()
@@ -1782,18 +2104,19 @@ class MapPage(QWidget):
                         f"QLabel{{border:none;background:transparent;}}")
         lay = QHBoxLayout(f); lay.setContentsMargins(10, 6, 10, 6); lay.setSpacing(4)
         self._ribbon_btns = []
-        # the map: which one, and a menu: new / rename / delete
-        col = QVBoxLayout(); col.setSpacing(1)
-        r = QHBoxLayout(); r.setSpacing(4)
+        # the map: which one, and a menu: new / rename / delete (up in the
+        # DM screen's top bar, by Reload party: see DmScreen._page_changed)
+        self.map_switch = QWidget(); self.map_switch.setObjectName("dmMapSwitch")
+        r = QHBoxLayout(self.map_switch); r.setContentsMargins(0, 0, 0, 0); r.setSpacing(4)
         self._map_box = QComboBox(); self._map_box.setObjectName("dmMapBox")
-        self._map_box.setFixedWidth(176)
+        self._map_box.setFixedWidth(200); self._map_box.setFixedHeight(40)
         self._map_box.setAccessibleName("Map")
         self._map_box.setToolTip("Which map")
         self._map_box.activated.connect(self._pick_map)
         r.addWidget(self._map_box)
-        more = _btn("", TEAL, variant="ghost", width=32, height=32, min_height0=True, border_alpha=0x55,
+        more = _btn("", TEAL, variant="ghost", width=40, height=40, min_height0=True, border_alpha=0x55,
                     text_color=TEXT2)
-        more.setFixedSize(32, 32)
+        more.setFixedSize(40, 40)
         _icons.set_button_icon(more, "chevron_down", 16)
         more.setToolTip("New map, rename or resize, delete"); more.setAccessibleName("Map menu")
         more.setObjectName("dmMapMenu")
@@ -1801,23 +2124,21 @@ class MapPage(QWidget):
         def map_menu():
             menu = QMenu(self)
             for icon, text, fn in (("file", "New map…", self._new_map), ("pencil", "Rename or resize…", self._edit_map),
+                                   ("save", "Save it to a file…", self.export_map),
                                    ("trash", "Delete this map…", self._delete_map)):
                 a = menu.addAction(_icons.icon(icon, 16), text); a.triggered.connect(fn)
             menu.exec(more.mapToGlobal(more.rect().bottomLeft()))
         more.clicked.connect(map_menu)
         r.addWidget(more, 0, Qt.AlignVCenter)
-        col.addLayout(r, 1)
-        cap = _h("MAP", TEXT3, FS_TINY, True, wrap=False); cap.setAlignment(Qt.AlignCenter)
-        col.addWidget(cap)
-        lay.addLayout(col)
         self._tool_btns = {}
         tools = {t[0]: t for t in TOOLS}
         style = (f"QToolButton{{background:transparent;border:1px solid transparent;border-radius:8px;color:{TEXT2};"
                  f"font-size:{FS_SMALL}px;font-weight:700;padding:3px 0 2px 0;}}"
                  f"QToolButton:hover{{border-color:{IND2};color:{TEXT};}}"
                  f"QToolButton:checked{{background:{qa(TEAL, 0x40)};border-color:{TEAL};color:{TEXT};}}")
-        for caption, keys in TOOL_GROUPS:
-            lay.addWidget(self._ribbon_sep())
+        for n, (caption, keys) in enumerate(TOOL_GROUPS):
+            if n:
+                lay.addWidget(self._ribbon_sep())
             g = QVBoxLayout(); g.setSpacing(1)
             row = QHBoxLayout(); row.setSpacing(2)
             for key in keys:
@@ -1857,14 +2178,9 @@ class MapPage(QWidget):
         self._show_btn.setToolTip("Show the players what your map shows now: what you moved, put down or "
                                   "cast since last time  (Ctrl+Enter)")
         self._show_btn.clicked.connect(self.players.publish)
-        opts = RibbonButton("sliders", "How they see", "", 98)
-        opts.setObjectName("dmPlayersOptions")
-        opts.setStyleSheet(style)
-        opts.setToolTip("How the players see the map: live, whose eyes, their fog")
-        opts.clicked.connect(lambda: self._players_menu(opts))
-        for b in (self._pw_btn, self._show_btn, opts):
+        for b in (self._pw_btn, self._show_btn):
             row.addWidget(b)
-        self._ribbon_btns += [self._pw_btn, opts]
+        self._ribbon_btns += [self._pw_btn]
         g.addLayout(row)
         cap = _h("PLAYERS", TEXT3, FS_TINY, True, wrap=False); cap.setAlignment(Qt.AlignCenter)
         g.addWidget(cap)
@@ -1892,7 +2208,6 @@ class MapPage(QWidget):
             self._compact = compact
             for b in self._ribbon_btns:
                 b.set_compact(compact)
-            self._map_box.setFixedWidth(130 if compact else 176)
 
     # ── over the map: the turn, the floors, the view ──────────────────────
     def _hud(self, name):
@@ -1900,6 +2215,19 @@ class MapPage(QWidget):
         f.setStyleSheet(f"QFrame#{name}{{background:{qa(SURF, 0xe8)};border:1px solid {BORDER};border-radius:10px;}}"
                         f"QLabel{{border:none;background:transparent;}}")
         return f
+
+    def _build_eyes_hud(self):
+        self._hud_eyes = self._hud("dmHudEyes")
+        el = QHBoxLayout(self._hud_eyes); el.setContentsMargins(12, 4, 4, 4); el.setSpacing(8)
+        ic = QLabel(); ic.setPixmap(_icons.pixmap("eye", 16, TEAL)); el.addWidget(ic)
+        self._eyes_lbl = _h("", TEXT, FS_BODY, True, wrap=False); self._eyes_lbl.setObjectName("dmEyesLabel")
+        el.addWidget(self._eyes_lbl)
+        back = _btn("Whole map", TEAL, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
+        back.setToolTip("Back to the whole map (Esc, or right-click the ground)")
+        back.setAccessibleName("Back to the whole map")
+        back.clicked.connect(lambda: self.set_eyes(None))
+        el.addWidget(back)
+        self._hud_eyes.hide()
 
     def _build_huds(self):
         # the turn, at the top
@@ -1934,41 +2262,35 @@ class MapPage(QWidget):
         # the view, bottom right
         self._hud_view = self._hud("dmHudView")
         vl = QHBoxLayout(self._hud_view); vl.setContentsMargins(4, 4, 4, 4); vl.setSpacing(4)
-        # in 3D: what a piece sees, and walls cut low to see over
-        self._3d_btns = []
-        for icon, tip, fn in (("eye", "Through its eyes: what the selected creature can see from where it "
-                                      "stands (its darkvision too)", self._toggle_eyes),
-                              ("map_wall", "Low walls, to see into the rooms", self._toggle_low_walls)):
-            b = _btn("", SURF2, variant="neutral", width=32, height=32, min_height0=True)
-            _icons.set_button_icon(b, icon, 16)
-            b.setCheckable(True)
-            b.setStyleSheet(b.styleSheet() + f"QPushButton:checked{{background:{qa(TEAL, 0x55)};"
-                                              f"border-color:{TEAL};}}")
-            b.setToolTip(tip); b.setAccessibleName(tip.split(":")[0].split(",")[0]); b.clicked.connect(fn)
-            b.setVisible(False)
-            vl.addWidget(b); self._3d_btns.append(b)
-        for icon, tip, fn in (("fit", "Fit the map in view, turned straight", self._fit_view),
-                              ("pencil", "Rename or resize this map", self._edit_map),
-                              ("picture", "A picture under this floor", self._picture_button)):
-            b = _btn("", SURF2, variant="neutral", width=32, height=32, min_height0=True)
-            _icons.set_button_icon(b, icon, 16)
-            b.setToolTip(tip); b.setAccessibleName(tip); b.clicked.connect(fn)
-            vl.addWidget(b)
+        fit = _btn("", SURF2, variant="neutral", width=32, height=32, min_height0=True)
+        _icons.set_button_icon(fit, "fit", 16)
+        fit.setToolTip("Fit the map in view, turned straight"); fit.setAccessibleName("Fit the map in view")
+        fit.clicked.connect(self._fit_view)
+        vl.addWidget(fit)
+        self._2d_btn, self._3d_btn = self._dims_pair(vl, "dm3dButton")
+
+    def _dims_pair(self, lay, name=""):
+        """2D | 3D, side by side, the one in use filled."""
         from dnd_app.ui_desktop import map_3d
-        self._3d_btn = _btn("3D", TEAL, variant="chip", width=44, height=32, min_height0=True, font_size=FS_SMALL)
-        self._3d_btn.setCheckable(True)
-        self._3d_btn.setObjectName("dm3dButton")
-        self._3d_btn.setStyleSheet(self._3d_btn.styleSheet() + f"QPushButton:checked{{background:{TEAL};"
-                                                                f"color:{on_fill(TEAL)};}}")
+        pair = []
+        for text, three in (("2D", False), ("3D", True)):
+            b = _btn(text, TEAL, variant="chip", width=44, height=32, min_height0=True, font_size=FS_SMALL)
+            b.setCheckable(True); b.setChecked(self._3d == three)
+            b.setStyleSheet(b.styleSheet() + f"QPushButton:checked{{background:{TEAL};color:{on_fill(TEAL)};}}")
+            b.setAccessibleName(f"{text} view")
+            b.clicked.connect(lambda _c=False, three=three: self.set_3d(three))
+            lay.addWidget(b); pair.append(b)
+        b2, b3 = pair
+        b2.setToolTip("The flat map")
+        if name:
+            b3.setObjectName(name)
         if map_3d.available():
-            self._3d_btn.setToolTip("See the map in 3D  (Ctrl+3)\nMiddle-drag turns it, right-drag moves it, "
-                                    "the wheel zooms; drag a piece to move it")
+            b3.setToolTip("See the map in 3D  (Ctrl+3)\nMiddle-drag turns it, right-drag moves it, "
+                          "the wheel zooms; drag a piece to move it")
         else:
-            self._3d_btn.setEnabled(False)
-            self._3d_btn.setToolTip(map_3d.why_not() + " The map stays 2D.")
-        self._3d_btn.setAccessibleName("3D view")
-        self._3d_btn.clicked.connect(lambda on: self.set_3d(on))
-        vl.addWidget(self._3d_btn)
+            b3.setEnabled(False)
+            b3.setToolTip(map_3d.why_not() + " The map stays 2D.")
+        return b2, b3
 
     def place_huds(self):
         if not hasattr(self, "_hud_view"):
@@ -1983,6 +2305,11 @@ class MapPage(QWidget):
             hud.layout().activate()
             hud.adjustSize()
         self._hud_turn.move(max(10, (w - self._hud_turn.width()) // 2), 10)
+        eyes = getattr(self, "_hud_eyes", None)
+        if eyes is not None and not eyes.isHidden():
+            eyes.layout().activate(); eyes.adjustSize()
+            eyes.move(max(10, (w - eyes.width()) // 2), 10 + self._hud_turn.height() + 8)
+            eyes.raise_()
         self._hud_floors.move(10, max(10, h - self._hud_floors.height() - 10))
         self._hud_view.move(max(10, w - self._hud_view.width() - 10), max(10, h - self._hud_view.height() - 10))
         for hud in (self._hud_turn, self._hud_floors, self._hud_view):
@@ -1990,7 +2317,7 @@ class MapPage(QWidget):
 
     def _picture_button(self):
         if self.floor_image():
-            self._side.setCurrentIndex(2)          # its settings are on the Map tab
+            self._side.setCurrentIndex(2)          # its settings are on the View tab
         else:
             self.add_picture()
 
@@ -2039,9 +2366,9 @@ class MapPage(QWidget):
         self._map_host.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._map_host.setObjectName("dmMapTab")
         self._map_host.setStyleSheet(host_style)
-        tabs.addTab(self._map_host, "Map")
+        tabs.addTab(self._map_host, "View")
         _icons.set_tab_icon(tabs, turn, "pawn")
-        _icons.set_tab_icon(tabs, self._map_host, "map")
+        _icons.set_tab_icon(tabs, self._map_host, "eye")
         self._side = tabs
         return tabs
 
@@ -2058,6 +2385,7 @@ class MapPage(QWidget):
             self.view3d = None
         self._3d_btn.setEnabled(False)
         self._3d_btn.setToolTip(map_3d.why_not() + " The map stays 2D.")
+        self._fill_map_tab()
 
     def set_3d(self, on):
         from dnd_app.ui_desktop import map_3d
@@ -2075,9 +2403,8 @@ class MapPage(QWidget):
         if on and self.canvas.tool != "select":
             self.pick_tool("select")
         self._3d = on
-        self._3d_btn.setChecked(on)
-        for b in self._3d_btns:
-            b.setVisible(on)
+        self._3d_btn.setChecked(on); self._2d_btn.setChecked(not on)
+        self._fill_map_tab()
         if self.view3d is not None:
             self.view3d.setVisible(on)
             if on:
@@ -2095,13 +2422,59 @@ class MapPage(QWidget):
         else:
             self.canvas.fit()
 
-    def _toggle_eyes(self, on):
-        self._eyes3d = bool(on)
-        self.view3d.refresh()
+    def eyes_piece(self):
+        """The piece the map is shown through the eyes of, if it's on this floor."""
+        if not self.eyes_id or not self.map():
+            return None
+        pc = self.find("piece", self.eyes_id)
+        if pc is None:
+            self.eyes_id = None
+            self._eyes_hud()
+            return None
+        return pc if pc.get("floor") == self.fid() else None
+
+    def eyes_seen(self, pc):
+        """What a piece sees ({(x, y): "bright" | "dim" | "grey"}), kept until something changes."""
+        from dnd_app.core import dm_vision as V
+        m, fid = self.map(), self.fid()
+        eyes = self.eyes_of(pc)
+        key = (m["id"], fid, eyes, json.dumps([m["cells"].get(fid), m["edges"].get(fid), m.get("lines", {}).get(fid),
+                                               m.get("props"), m.get("lights"), m.get("areas"),
+                                               [f.get("light") for f in m["floors"]]], sort_keys=True, default=str))
+        if self._eyes_cache[0] != key:
+            self._eyes_cache = (key, V.visible(m, fid, [eyes]))
+        return self._eyes_cache[1]
+
+    def set_eyes(self, pid):
+        """Show the map through a piece's eyes (None: the whole map again)."""
+        self.eyes_id = pid
+        self._eyes_hud()
+        self.canvas.update()
+        if self.in_3d():
+            self.view3d.refresh()
+
+    def _eyes_hud(self):
+        pc = self.find("piece", self.eyes_id) if self.eyes_id else None
+        hud = getattr(self, "_hud_eyes", None)
+        if hud is None:
+            return
+        if pc is None:
+            hud.hide(); return
+        _rec, _mx, name = self.record(pc)
+        dv = self.eyes_of(pc)[2]
+        self._eyes_lbl.setText(f"Through {name}'s eyes" + (f" · darkvision {dv} ft" if dv else " · no darkvision"))
+        hud.show(); self.place_huds()
+
+    def right_click_3d(self, pid):
+        if pid:
+            self.set_eyes(None if self.eyes_id == pid else pid)
+        elif self.eyes_id:
+            self.set_eyes(None)
 
     def _toggle_low_walls(self, on):
         self._low_walls = bool(on)
-        self.view3d.refresh()
+        if self.view3d is not None:
+            self.view3d.refresh()
 
     def eyes_of(self, pc):
         """(x, y, darkvision ft) for a piece's eyes."""
@@ -2119,15 +2492,15 @@ class MapPage(QWidget):
         if not m:
             return None
         ctx = self.ctx()
-        seen = None
-        pieces = self._selected("piece")
-        if self._eyes3d and len(pieces) == 1 and pieces[0].get("floor") == fid:
-            seen = V.visible(m, fid, [self.eyes_of(pieces[0])])
+        seen, dv = None, None
+        looker = self.eyes_piece()
+        if looker is not None:
+            seen, dv = self.eyes_seen(looker), self.eyes_of(looker)[2]
         board = self.canvas.board
         sc = D.build(m, fid, area_cells=lambda a: board.area_cells(m, a), seen=seen,
                      low_walls=self._low_walls, dm=True, sel=self.sel, turn=ctx["turn"],
                      record=self.record, entry=self.entry, stats=self.screen._stats,
-                     darkness=board.dark_cells(m, fid))
+                     darkness=board.dark_cells(m, fid), darkvision=dv)
         sc["map_id"] = m["id"]
         sc["floor_y"] = D.floor_y(m, fid)
         img = sc.get("picture")
@@ -2215,44 +2588,11 @@ class MapPage(QWidget):
             self._show_btn.setEnabled(True)
             self._show_btn.setText("Show players  ●" if link.pending and open_ else "Show players")
         self._show_btn.setAccessibleName("Show players" + (", changes not shown yet" if link.pending else ""))
-
-    def _players_menu(self, anchor):
-        link = self.players
-        m, fid = self.map(), self.fid()
-        from dnd_app.core import dm_vision as V
-        menu = QMenu(self)
-        a = menu.addAction("Live: show every change at once")
-        a.setCheckable(True); a.setChecked(link.live)
-        a.toggled.connect(lambda on: (setattr(link, "live", on), on and link.publish(), self.players_state()))
-        a = menu.addAction("Follow whose turn it is")
-        a.setCheckable(True); a.setChecked(link.follow)
-        a.toggled.connect(lambda on: (setattr(link, "follow", on), on and link._follow()))
-        eyes = menu.addMenu("Whose eyes")
-        a = eyes.addAction("The whole party"); a.setCheckable(True); a.setChecked(link.eyes is None)
-        a.triggered.connect(lambda: (setattr(link, "eyes", None), link.publish()))
-        for key, _p, _c, st in self.screen._party:
-            a = eyes.addAction(st["name"]); a.setCheckable(True); a.setChecked(link.eyes == key)
-            a.triggered.connect(lambda _c=False, k=key: (setattr(link, "eyes", k), link.publish()))
-        menu.addSeparator()
-        from dnd_app.ui_desktop import map_3d
-        a = menu.addAction("Their map in 3D")
-        a.setCheckable(True); a.setChecked(link.three_d)
-        a.setEnabled(map_3d.available())
-        if not map_3d.available():
-            a.setToolTip(map_3d.why_not())
-        a.toggled.connect(link.set_3d)
-        menu.addAction("Send them my view", link.send_view).setEnabled(link.window is not None)
-        menu.addAction("Fit their view", link.fit_view).setEnabled(link.window is not None)
-        a = menu.addAction("Show their fog on my map")
-        a.setCheckable(True); a.setChecked(link.preview)
-        a.toggled.connect(lambda on: (setattr(link, "preview", on), self.canvas.update()))
-        menu.addSeparator()
-        a = menu.addAction("Fog of war on this map")
-        a.setCheckable(True); a.setChecked(V.fog(m)["on"])
-        a.toggled.connect(self._set_fog_on)
-        menu.addAction("Show them all of this floor", lambda: self._fog_all(True))
-        menu.addAction("Forget what they've seen on this floor", lambda: self._fog_all(False))
-        menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        for w in getattr(self, "_pv_live", ()):
+            try:
+                w(open_)
+            except RuntimeError:         # (the tab was built again)
+                pass
 
     def _set_fog_on(self, on):
         from dnd_app.core import dm_vision as V
@@ -2352,6 +2692,73 @@ class MapPage(QWidget):
         self.push_undo()
         self.screen.state["maps"].append(M.blank_map(name.strip()))
         self._pick_map(len(self.screen.state["maps"]) - 1)
+
+    def _add_map(self, m):
+        """A new map in the list (its name made different from the others'), shown."""
+        names = {x["name"] for x in self.screen.state["maps"]}
+        base, n = m["name"], 2
+        while m["name"] in names:
+            m["name"] = f"{base} ({n})"; n += 1
+        self.push_undo()
+        self.screen.state["maps"].append(m)
+        self._pick_map(len(self.screen.state["maps"]) - 1)
+
+    def export_map(self):
+        """This map to a file: for another campaign, or another DM."""
+        import os
+        from PySide6.QtWidgets import QFileDialog
+        from dnd_app.ui_desktop.popups import Tell
+        m = self.map()
+        safe = "".join(c for c in m["name"] if c.isalnum() or c in " -_").strip() or "Map"
+        path, _f = QFileDialog.getSaveFileName(self, "Save this map", os.path.join(os.path.expanduser("~"),
+                                               safe + dm.MAP_EXT), f"Maps (*{dm.MAP_EXT})")
+        if not path:
+            return
+        if not path.endswith(dm.MAP_EXT):
+            path += dm.MAP_EXT
+        try:
+            dm.export_map(m, path)
+        except OSError as e:
+            Tell.warning(self, "Couldn't save the map", str(e))
+            return
+        Tell.information(self, "Map saved", f"{os.path.basename(path)}: its floors, walls, ground, scenery, "
+                                            "lights and pictures. Import it with Import, Map (full). The "
+                                            "creatures and spells on it stay here.")
+
+    def import_map(self):
+        """A map saved to a file (Save it to a file…), as a new map."""
+        import os
+        from PySide6.QtWidgets import QFileDialog
+        from dnd_app.ui_desktop.popups import Tell
+        path, _f = QFileDialog.getOpenFileName(self, "Import a map", os.path.expanduser("~"),
+                                               f"Maps (*{dm.MAP_EXT})")
+        if not path:
+            return
+        try:
+            m = dm.import_map(path)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            Tell.warning(self, "Couldn't import the map", str(e) or "That file can't be read.")
+            return
+        self._add_map(m)
+        self.canvas.fit()
+
+    def import_picture_map(self):
+        """A battle map picture, as a new map with it on the ground floor."""
+        from dnd_app.ui_desktop.map_picture import setup_picture
+        title = []
+        got = setup_picture(self, title)
+        if not got:
+            return
+        img, hide_grid = got
+        m = M.blank_map(title[0] if title else "Map")
+        m["floors"][0]["image"] = img
+        if hide_grid is not None:
+            m["grid"] = not hide_grid
+        self._add_map(m)
+        self.fit_to_picture()
+        self.changed()
+        self.canvas.fit()
+        self._side.setCurrentIndex(2)          # Line up, Measure: on the View tab
 
     def _edit_map(self):
         from dnd_app.ui_desktop.popups import Popup
@@ -2474,7 +2881,15 @@ class MapPage(QWidget):
             box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             box.setMinimumContentsLength(8)
             return box
-        self._terrain = combo("Ground", [(M.TERRAIN_NAMES[t], t) for t in M.TERRAIN] + [("Rub out (no ground)", "")])
+        self._terrain = combo("Ground", [(M.TERRAIN_NAMES[t], t) for t in M.TERRAIN] +
+                              [("Just its look (keep the ground)", "look"), ("Rub out (no ground)", "")])
+        self._look = combo("Looks like", [("Plain", "")] + [(M.LOOK_NAMES[k], k) for k in M.LOOKS])
+        from PySide6.QtGui import QIcon
+        for i, k in enumerate(M.LOOKS, 1):
+            self._look.setItemIcon(i, QIcon(look_tile(k, 40)))
+        self._look.setIconSize(QSize(18, 18))
+        self._terrain.currentIndexChanged.connect(
+            lambda _i: self._look.setEnabled(self._terrain.currentData() in M.HAS_LOOK | {"look"}))
         self._ground_mode = combo("How to lay it", [("Drag a box", 0), ("Brush, 1 square", 1), ("Brush, 3 squares", 3),
                                                     ("Brush, 5 squares", 5)])
         self._wall_kind = combo("What to put in", [("Wall", "wall"), ("Window (blocks moving, not seeing)", "window"),
@@ -2498,15 +2913,42 @@ class MapPage(QWidget):
                                         if self._size.hasFocus() else None)
         size_row = QWidget(); sr = QHBoxLayout(size_row); sr.setContentsMargins(0, 0, 0, 0)
         sr.addWidget(self._shape, 1); sr.addWidget(self._size)
-        page("ground", [self._terrain, self._ground_mode,
-                        hint("Liquids, ice and pits show on the players' map too.")])
+        page("ground", [self._terrain, self._look, self._ground_mode,
+                        hint("Looks like: what floor and difficult terrain look like (stone, planks, sand...), "
+                             "in 2D and 3D. Liquids, ice and pits have their own look, and show on the "
+                             "players' map too.")])
         page("room", [self._room_kind,
                       hint("A room is ground with walls round it: drag a box. Stairs and slopes: drag from the "
                            "bottom to the top; they lead to the next floor up (or down).")])
         page("wall", [self._wall_kind, hint("Put doors in a wall with Door: click the wall. Click a door "
                                             "to make it a wall again.")])
         page("trace", [self._line_kind, hint("Backspace takes the last point back.")])
-        page("tree", [self._tree_size])
+        # trees and bushes of the simple kind, or the ready-made models
+        from dnd_app.core import dm_decor
+        self._env_group = combo("What to put down", [("Simple trees and bushes", "")]
+                                + [(g, g) for g in dm_decor.groups()], 1 if dm_decor.available() else 0)
+        self._env_list = QListWidget(); self._env_list.setAccessibleName("Which one")
+        self._env_list.setViewMode(QListWidget.IconMode); self._env_list.setIconSize(QSize(56, 56))
+        self._env_list.setGridSize(QSize(92, 116)); self._env_list.setMovement(QListWidget.Static)
+        self._env_list.setResizeMode(QListWidget.Adjust); self._env_list.setWordWrap(True)
+        self._env_list.setTextElideMode(Qt.ElideNone)
+        self._env_list.setFixedHeight(330)
+        self._env_list.setStyleSheet(f"QListWidget{{background:{BG};border:1px solid {BORDER};border-radius:6px;"
+                                     f"color:{TEXT};font-size:{FS_TINY}px;outline:none;"
+                                     f"min-height:330px;max-height:330px;}}"
+                                     f"QListWidget::item:selected{{background:{SURF2};border:1px solid {SELECT};"
+                                     f"border-radius:6px;color:{TEXT};}}")
+        self._env_scale = QSpinBox(); self._env_scale.setRange(25, 400); self._env_scale.setSingleStep(25)
+        self._env_scale.setSuffix(" %"); self._env_scale.setValue(100); self._env_scale.setAccessibleName("Size")
+        self._env_scale.setToolTip("Size, against its usual size")
+        self._env_vary = QCheckBox("Vary each one: turn it, and size it a little")
+        self._env_vary.setChecked(True)
+        scale_row = QWidget(); scr = QHBoxLayout(scale_row); scr.setContentsMargins(0, 0, 0, 0); scr.setSpacing(8)
+        scr.addWidget(_h("Size", TEXT2, FS_SMALL, wrap=False)); scr.addWidget(self._env_scale, 1)
+        self._env_hint = hint("Click the map to put one down; select it to turn it (R) or size it.")
+        self._env_group.currentIndexChanged.connect(lambda _i: self._fill_env())
+        page("tree", [self._env_group, self._tree_size, self._env_list, scale_row, self._env_vary, self._env_hint])
+        self._fill_env()
         page("area", [self._preset, size_row])
         # lights, and darkness
         from dnd_app.core import dm_vision as V
@@ -2528,7 +2970,7 @@ class MapPage(QWidget):
         own.setVisible(False)
         self._fog_mode = combo("Show or hide", [("Show them these squares", True), ("Hide them again", False)])
         page("light", [self._light_kind, own,
-                       hint("Lights matter on a floor that's dim or dark (Map tab). Darkness from the spell lets "
+                       hint("Lights matter on a floor that's dim or dark (View tab). Darkness from the spell lets "
                             "no light in and darkvision can't see into it; a deep shadow is just dark.")])
         page("fog", [self._fog_mode, hint("What they've seen stays on their map, dimmed.")])
         # blocks and other shapes
@@ -2738,6 +3180,7 @@ class MapPage(QWidget):
     def set_selection(self, sel, region=None):
         self.sel = set(sel)
         self._region = region
+        self._box = None
         if self.sel or region:
             self._side.setCurrentIndex(0)
         self._fill_inspector()
@@ -2777,7 +3220,13 @@ class MapPage(QWidget):
         rx0, ry0 = max(0, round(x0)), max(0, round(y0))
         rx1, ry1 = min(m["w"], round(x1)), min(m["h"], round(y1))
         region = (rx0, ry0, rx1, ry1) if rx1 > rx0 and ry1 > ry0 else None
-        self.set_selection(sel, region)
+        # a box round creatures or things takes just them; round bare ground, the ground and walls
+        caught = sel - (self.sel if add else set())
+        keep = self._region if add else None
+        self.set_selection(sel, keep if caught else region)
+        self._box = region if caught else None
+        if caught and region and not keep:
+            self._fill_inspector()
 
     def _selected(self, kind):
         return [o for k, i in self.sel if k == kind and (o := self.find(k, i)) is not None]
@@ -2807,10 +3256,10 @@ class MapPage(QWidget):
         x0, y0, x1, y1 = rect
         self.push_undo()
         m, fid = self.map(), self.fid()
-        t = self._terrain.currentData()
+        t, look = self._terrain.currentData(), self._look.currentData()
         for x in range(x0, x1):
             for y in range(y0, y1):
-                m["cells"][fid][f"{x},{y}"] = t
+                M.set_ground(m, fid, x, y, t, look)
         self.changed()
 
     def add_wall(self, a, b):
@@ -2822,7 +3271,7 @@ class MapPage(QWidget):
         kind = self._wall_kind.currentData()
         for k in edges:
             x, y, _o = M.parse_ekey(k)
-            if 0 <= x <= m["w"] and 0 <= y <= m["h"]:
+            if -REACH <= x <= m["w"] + REACH and -REACH <= y <= m["h"] + REACH:
                 m["edges"][fid][k] = kind
         self.changed()
 
@@ -2835,13 +3284,10 @@ class MapPage(QWidget):
 
     def paint_ground(self, cells):
         m, fid = self.map(), self.fid()
-        t = self._terrain.currentData()
+        t, look = self._terrain.currentData(), self._look.currentData()
         for x, y in cells:
-            if 0 <= x < m["w"] and 0 <= y < m["h"]:
-                if t:
-                    m["cells"][fid][f"{x},{y}"] = t
-                else:
-                    m["cells"][fid].pop(f"{x},{y}", None)
+            if -REACH <= x < m["w"] + REACH and -REACH <= y < m["h"] + REACH:
+                M.set_ground(m, fid, x, y, t, look)
         self.canvas.update()
 
     def add_line(self, pts, closed=False):
@@ -2855,6 +3301,59 @@ class MapPage(QWidget):
             pts.append(list(pts[0]))      # a closed line ends where it began
         self.map()["lines"].setdefault(self.fid(), []).append(ln)
         self.changed()
+
+    def _fill_env(self):
+        """The Environment tool's choices for the group picked."""
+        from dnd_app.core import dm_decor
+        from PySide6.QtGui import QIcon
+        group = self._env_group.currentData()
+        simple = not group
+        self._tree_size.setVisible(simple)
+        for w in (self._env_list, self._env_scale.parentWidget(), self._env_vary):
+            w.setVisible(not simple)
+        self._env_hint.setText("Click to put a tree or bush down: it hides what's behind it." if simple else
+                               "Click the map to put one down; select it to turn it (R) or size it.")
+        if simple:
+            return
+        icons = self.__dict__.setdefault("_env_icons", {})
+        self._env_list.clear()
+        for it in dm_decor.items(group):
+            if it["key"] not in icons:
+                pix = QPixmap(); pix.loadFromData(dm_decor.thumb_bytes(it["key"]), "PNG")
+                icons[it["key"]] = QIcon(pix)
+            li = QListWidgetItem(icons[it["key"]], _two_lines(it["name"].split(", ")[0]))
+            li.setData(Qt.UserRole, it["key"]); li.setSizeHint(QSize(88, 112))
+            li.setToolTip(f"{it['name']}: {it['feet'][0]:g} × {it['feet'][2]:g} ft, {it['feet'][1]:g} ft tall")
+            self._env_list.addItem(li)
+        self._env_list.setCurrentRow(0)
+        self._env_vary.setChecked(group in ("Trees", "Rocks", "Cliffs"))
+
+    def env_model(self):
+        """The ready-made model the Environment tool puts down, or None for a
+        simple tree."""
+        if not self._env_group.currentData():
+            return None
+        li = self._env_list.currentItem()
+        return li.data(Qt.UserRole) if li is not None else None
+
+    def model_at(self, x, y, preview=False):
+        """A ready-made model put down at a point: fences and docks snap to
+        half squares; varied ones turn and size at random (not the preview)."""
+        import random
+        from dnd_app.core import dm_decor
+        key = self.env_model()
+        it = dm_decor.item(key) or {}
+        if it.get("group") in ("Fences", "Docks"):
+            x, y = round(x * 2) / 2, round(y * 2) / 2
+        scale, angle = self._env_scale.value() / 100, 0
+        if self._env_vary.isChecked() and not preview:
+            scale *= random.uniform(0.85, 1.15)
+            angle = random.randrange(0, 360, 15)
+        return dm_decor.new_prop(self.fid(), key, round(x, 3), round(y, 3), scale, angle)
+
+    def add_model(self, x, y):
+        if self.env_model():
+            self.add_prop(self.model_at(x, y))
 
     def tree_at(self, x, y):
         """A tree or bush of the picked size, centred on a point: a closed
@@ -3075,7 +3574,7 @@ class MapPage(QWidget):
                 key = {"area": "areas", "stairs": "stairs"}[hit[0]]
                 m[key] = [o for o in m[key] if o["id"] != hit[1]]
             else:
-                m["cells"][fid].pop(f"{math.floor(ux)},{math.floor(uy)}", None)
+                M.set_ground(m, fid, math.floor(ux), math.floor(uy), "")
         self.changed()
 
     def erase_rect(self, rect):
@@ -3428,11 +3927,11 @@ class MapPage(QWidget):
             for text in ("Pick a tool along the top to build or dress the map; its settings show here.",
                          "Click a creature, a shape, a light or a mark to change it here. Ctrl+click picks more; "
                          "drag a box round things to pick them all.",
-                         "Drag the party and monsters on from Turn order. The map itself (light, fog, the picture "
-                         "under it) is on the Map tab."):
+                         "Drag the party and monsters on from Turn order. How you and the players see the map "
+                         "(2D or 3D, light, fog, the picture under it) is on the View tab."):
                 bl.addWidget(_h(text, TEXT2, FS_SMALL))
         r = QHBoxLayout(); r.setContentsMargins(12, 8, 12, 12); r.setSpacing(6)
-        for text, i in (("Turn order", 1), ("Map", 2)):
+        for text, i in (("Turn order", 1), ("View", 2)):
             b = _btn(text, TEAL, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
             b.clicked.connect(lambda _c=False, i=i: self._side.setCurrentIndex(i)); r.addWidget(b)
         r.addStretch(1)
@@ -3575,6 +4074,22 @@ class MapPage(QWidget):
         lay.addWidget(b)
         return b
 
+    def _lit_switch(self, bl, o, dark=False):
+        """The same switch on every light: put it out, light it again."""
+        return self._switch(bl, "Darkness" if dark else "Light", o.get("lit", True) is not False,
+                            lambda v, o=o: self._set_key(o, "lit", bool(v)),
+                            "Turn the darkness off and on" if dark else "Put it out, or light it again")
+
+    def _switch(self, bl, label, on, fn, tip=""):
+        """A labelled on/off switch, in a row of its own."""
+        sw = OnOff(on, label, tip)
+        sw.toggled.connect(fn)
+        r = QHBoxLayout(); r.setSpacing(6)
+        lbl = _h(label, TEXT2, FS_SMALL, wrap=False); lbl.setFixedWidth(64)
+        r.addWidget(lbl); r.addWidget(sw); r.addStretch(1)
+        bl.addLayout(r)
+        return sw
+
     def _check(self, bl, text, on, fn, tip=""):
         cb = QCheckBox(text); cb.setChecked(bool(on))
         if tip:
@@ -3616,6 +4131,8 @@ class MapPage(QWidget):
                                                  + [(n, n) for n, _r, _k in V.DARKS],
                                                  pc.get("light"), lambda v, pc=pc: self._set_key(pc, "light", v),
                                                  "Carries a light"))
+            if pc.get("light"):
+                self._lit_switch(bl, pc, bool(V.dark_preset(pc["light"])))
             if e is not None:
                 self._check(bl, "On the party's side (green)", e.get("kind") == "ally",
                             lambda on, e=e: self._set_entry(e, "kind", "ally" if on else "monster"))
@@ -3670,8 +4187,8 @@ class MapPage(QWidget):
                         "caster chooses (Wall of Fire, Web)")
             self._check(bl, "Blocks sight", M.area_opaque(a), lambda on, a=a: self._set_area(a, "opaque", bool(on)),
                         "Nobody sees through it (a wall of fire is opaque): on both maps, and for the players' fog")
-            self._check(bl, "Hidden from the players", a.get("hidden"),
-                        lambda on, a=a: self._set_area(a, "hidden", bool(on)))
+            self._switch(bl, "Players", not a.get("hidden"), lambda on, a=a: self._set_area(a, "hidden", not on),
+                         "On: the players see it, once you Show players")
         cells = self.canvas.board.area_cells(self.map(), a)
         caught = M.pieces_in(self.map(), cells, a.get("floor"))
         bl = self._roll(lay, "inside", f"IN IT ({len(caught)})", CRIM2)
@@ -3781,6 +4298,21 @@ class MapPage(QWidget):
         self._head(lay, f"{count} selected" if count else "A box of ground",
                    "With the ground and walls in the box" if self._region else "",
                    [("package", "Duplicate  (Ctrl+D)", TEAL, self.duplicate), self._remove_btn()])
+        box = getattr(self, "_box", None)
+        if count and (box or self._region):
+            r = QHBoxLayout(); r.setContentsMargins(10, 4, 10, 4)
+            take = _btn("Leave the ground" if self._region else "Take the ground and walls too", TEAL,
+                        variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
+            take.setToolTip("Whether moving, copying or removing these also takes the ground and walls in the box")
+
+            def flip(_c=False):
+                if self._region:
+                    self._box, self._region = self._region, None
+                else:
+                    self._region, self._box = box, None
+                self._fill_inspector(); self.canvas.update()
+            take.clicked.connect(flip)
+            r.addWidget(take); r.addStretch(1); lay.addLayout(r)
         if pieces:
             bl = self._roll(lay, "many", f"THE {len(pieces)} CREATURES", CRIM2)
             if bl is not None:
@@ -3795,7 +4327,112 @@ class MapPage(QWidget):
         self._help(lay, "Ctrl+C copies, Ctrl+V pastes where the pointer is, Ctrl+D duplicates. "
                         "Drag to move it all; the arrow keys nudge.")
 
+    def _inspect_model(self, lay, pr):
+        """A ready-made model: it keeps its own shape and colours, so it's
+        sized as a whole and turned, nothing more."""
+        from dnd_app.core import dm_decor
+        it = dm_decor.item(pr.get("model")) or {}
+        holder = QWidget(); hl = QHBoxLayout(holder); hl.setContentsMargins(10, 10, 10, 0)
+        pic = QLabel(); pix = _model_pix(dm_decor.thumb_bytes(pr.get("model")), pr.get("model"), pr.get("tint"))
+        if not pix.isNull():
+            pic.setPixmap(pix.scaled(128, 128, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        pic.setAccessibleName(it.get("name", "Model"))
+        hl.addStretch(1); hl.addWidget(pic); hl.addStretch(1)
+        lay.addWidget(holder)
+        self._head(lay, pr.get("name") or it.get("name", "Model"),
+                   f"{it.get('group', 'Scenery')} · {M.floor_name(self.map(), pr.get('floor'))}",
+                   [("pencil", "Rename", TEAL, lambda pr=pr: self._rename(pr, it.get("name", "Model"))),
+                    ("package", "Duplicate  (Ctrl+D)", TEAL, self.duplicate), self._remove_btn()])
+        bl = self._roll(lay, "size", "SIZE AND TURN", TEAL2)
+        if bl is not None:
+            size = self._spin(10, 800, 10, " %", int(round(pr.get("scale", 1.0) * 100)), "Size",
+                              lambda v, pr=pr: self._set_scale(pr, v / 100))
+            ang = self._spin(0, 359, 15, "°", int(pr.get("angle", 0)) % 360, "Turned",
+                             lambda v, pr=pr: self._set_key(pr, "angle", v))
+            ang.setWrapping(True)
+            self._grid2(bl, [("Size", size), ("Turned", ang)])
+            bl.addWidget(_h(f"{pr['w']:g} × {pr['d']:g} ft, {pr['h']:g} ft tall", TEXT2, FS_SMALL))
+        tones = dm_decor.tones(pr.get("model"))
+        if tones or dm_decor.can_tint(pr.get("model")):
+            bl = self._roll(lay, "colour", "COLOUR", TEAL2)
+        if bl is not None and tones:
+            r = QHBoxLayout(); r.setSpacing(6)
+            for name, key in tones:
+                on = key == pr.get("model")
+                b = _btn(name, TEAL if on else TEXT2, variant="chip", height=28, min_height0=True, font_size=FS_SMALL)
+                b.setCheckable(True); b.setChecked(on); b.setAccessibleName(f"Colour {name}")
+                b.clicked.connect(lambda _c=False, key=key, pr=pr: self._set_model(pr, key))
+                r.addWidget(b)
+            r.addStretch(1); bl.addLayout(r)
+            bl.addWidget(_h("The colours its maker made it in.", TEXT2, FS_SMALL))
+        elif bl is not None and dm_decor.can_tint(pr.get("model")):
+            self._swatches(bl, MODEL_COLOURS, pr.get("tint"), lambda c, pr=pr: self._set_tint(pr, c))
+            r = QHBoxLayout(); r.setSpacing(6)
+            other = _btn("Other…", TEAL, variant="chip", height=28, min_height0=True, font_size=FS_SMALL)
+            other.setToolTip("Pick any colour"); other.clicked.connect(lambda _c=False, pr=pr: self._pick_tint(pr))
+            own = _btn("Its own colour", TEXT2, variant="chip", height=28, min_height0=True, font_size=FS_SMALL)
+            own.setToolTip("Back to the colour its maker gave it"); own.setEnabled(bool(pr.get("tint")))
+            own.clicked.connect(lambda _c=False, pr=pr: self._set_tint(pr, None))
+            r.addWidget(other); r.addWidget(own); r.addStretch(1); bl.addLayout(r)
+            bl.addWidget(_h("Its main colour changes; its light and dark stay, and other parts "
+                            "(grass, lava) keep theirs.", TEXT2, FS_SMALL))
+        if pr.get("light"):
+            bl = self._roll(lay, "light", "LIGHT", GOLD2)
+            if bl is not None:
+                self._lit_switch(bl, pr)
+                bl.addWidget(_h(f"It gives light as a {pr['light'].lower()} does. Off, its middle "
+                                "turns charcoal.", TEXT2, FS_SMALL))
+        self._help(lay, "Drag it on the map to move it; R turns it; Ctrl+D makes another.")
+        clear = M.prop_sides(pr)[0] == "clear"
+        tall = pr.get("h", 0) >= M.SIGHT_FT and not clear
+        self._status(lay, f"Blocks sight: it's {M.SIGHT_FT} ft or taller" if tall else
+                     "See-through: it stops moving, not seeing" if clear else
+                     "Cover: low enough to see and cast over", AMBER if tall else None)
+
+    def _set_model(self, pr, key):
+        """Swap a model for the same one in another of its maker's colours."""
+        from dnd_app.core import dm_decor
+        it = dm_decor.item(key)
+        if not it or key == pr.get("model"):
+            return
+        self.push_undo()
+        pr["model"], pr["colour"] = key, it["colour"]
+        sc = pr.get("scale", 1.0)
+        pr["w"], pr["h"], pr["d"] = (round(v * sc, 1) for v in it["feet"])
+        self.changed()
+
+    def _set_tint(self, pr, colour):
+        from dnd_app.core import dm_decor
+        if colour == pr.get("tint"):
+            return
+        self.push_undo()
+        if colour:
+            pr["tint"] = pr["colour"] = colour
+        else:
+            pr.pop("tint", None)
+            pr["colour"] = (dm_decor.item(pr.get("model")) or {}).get("colour", pr.get("colour"))
+        self.changed()
+
+    def _pick_tint(self, pr):
+        from PySide6.QtWidgets import QColorDialog
+        c = QColorDialog.getColor(QColor(pr.get("tint") or pr.get("colour") or "#808080"), self, "Its colour")
+        if c.isValid():
+            self._set_tint(pr, c.name())
+
+    def _set_scale(self, pr, scale):
+        from dnd_app.core import dm_decor
+        it = dm_decor.item(pr.get("model"))
+        if not it or abs(pr.get("scale", 1.0) - scale) < 1e-6:
+            return
+        self.push_undo()
+        pr["scale"] = round(scale, 3)
+        pr["w"], pr["h"], pr["d"] = (round(v * scale, 1) for v in it["feet"])
+        self.changed()
+
     def _inspect_prop(self, lay, pr):
+        if M.is_model(pr):
+            self._inspect_model(lay, pr)
+            return
         # the block in 3D at the top: turn it, click its sides and top
         from dnd_app.ui_desktop.map_picture import PropCube
         holder = QWidget(); hl = QVBoxLayout(holder); hl.setContentsMargins(10, 10, 10, 0)
@@ -3909,6 +4546,7 @@ class MapPage(QWidget):
                               lt.get("name"), preset, "It is")
             box.insertSeparator(len(V.LIGHTS))
             bl.addWidget(box)
+            self._lit_switch(bl, lt, bool(dark))
             if dark:
                 self._row(bl, "Reach", self._spin(5, 300, 5, " ft", int(lt.get("bright", 15)), "Reach",
                                                   lambda v, lt=lt: self._set_key(lt, "bright", v)))
@@ -3979,25 +4617,35 @@ class MapPage(QWidget):
         self.changed()
 
     def _inspect_map(self, lay):
+        """The View tab: how the DM sees the map, this floor, and how the players see it."""
         from dnd_app.core import dm_vision as V
         m = self.map()
         self._head(lay, m["name"], f"{m['w'] * 5} × {m['h'] * 5} ft · {len(m['floors'])} "
                                    f"floor{'s' if len(m['floors']) != 1 else ''}",
                    [("pencil", "Rename or resize this map", TEAL, self._edit_map)])
+        bl = self._roll(lay, "myview", "MY VIEW", TEAL2)
+        if bl is not None:
+            self._check(bl, "Show the grid", m.get("grid", True), self._set_grid,
+                        "Hide it for a picture that has its own grid")
+            low = self._check(bl, "Low walls, to see into rooms (3D)", self._low_walls, self._toggle_low_walls,
+                              "In 3D, walls cut down low so you see over them")
+            low.setEnabled(self.in_3d())
+            bl.addWidget(_h("Right-click a creature to see through its eyes.", TEXT2, FS_SMALL))
         bl = self._roll(lay, "floor", "THIS FLOOR", TEAL2)
         if bl is not None:
             self._row(bl, "Light", self._combo([(V.AMBIENT_NAMES[k], k) for k in V.AMBIENT], V.floor_light(m, self.fid()),
                                                lambda v: self._set_key(self.floor(), "light", v), "Light on this floor"))
-            self._check(bl, "Show the grid", m.get("grid", True), self._set_grid,
-                        "Hide it for a picture that has its own grid")
-            self._check(bl, "Fog of war for the players", V.fog(m)["on"], self._set_fog_on)
-        self._inspect_picture(lay)
-        bl = self._roll(lay, "players", "PLAYERS' WINDOW", PURP2, False)
-        if bl is not None:
-            bl.addWidget(_h("Open it on a second screen or a TV. Change things on your map, then Show players "
-                            "(Ctrl+Enter); a new turn shows at once. On their window, right-drag moves the view, "
-                            "middle-drag turns it, the wheel zooms, a click pings; Alt+click pings from here. "
-                            "F11 there for full screen.", TEXT2, FS_SMALL))
+            if not (self.floor_image() and self.picture_size() is not None):
+                b = _btn("Add a picture under it…", PURP2, variant="ghost", height=32, min_height0=True,
+                         font_size=FS_SMALL, border_alpha=0x88)
+                _icons.set_button_icon(b, "picture", 14, PURP2)
+                b.setObjectName("dmAddPicture")
+                b.setToolTip("A battle map you like, with a grid on it or without: trace its walls after")
+                b.clicked.connect(self.add_picture)
+                self._row(bl, "Picture", b)
+        if self.floor_image():
+            self._inspect_picture(lay)
+        self._inspect_players(lay)
         bl = self._roll(lay, "maphelp", "HELP AND KEYS", TEXT2, False)
         if bl is not None:
             for title, text in (
@@ -4007,7 +4655,8 @@ class MapPage(QWidget):
                               "for a storey or a cellar: the floor below shows faintly to line it up."),
                     ("Dress", "Ground (F) lays water, mud, lava and other hazards. Shape (K) puts down crates, "
                               "pillars, domes and other shapes; Environment (G) trees and bushes. Light (L) puts down "
-                              "lights, or darkness."),
+                              "lights, or darkness; their rings stop at walls, as the light does, and in 3D they "
+                              "light the room and walls cast their shadows."),
                     ("Fight", "Drag the party and monsters on from Turn order. Spell area (A): click where it "
                               "starts, drag to aim; it stays until removed. Thunderwave and the like start at the "
                               "edge of their caster's space. Select a piece for its hit points, "
@@ -4019,6 +4668,64 @@ class MapPage(QWidget):
                              "view · middle-drag turns it (in 3D, tilts it too) · Page Up / Down: floors · Ctrl+3: 3D")):
                 bl.addWidget(_h(title, TEXT, FS_SMALL, True))
                 bl.addWidget(_h(text, TEXT2, FS_SMALL))
+
+    def _inspect_players(self, lay):
+        """How the players see the map: their window, fog, whose eyes, their camera."""
+        from dnd_app.core import dm_vision as V
+        from dnd_app.ui_desktop import map_3d
+        link = self.players
+        self._pv_live = []
+        bl = self._roll(lay, "players", "PLAYERS' VIEW", PURP2)
+        if bl is None:
+            return
+        state = _h("", TEXT2, FS_SMALL, wrap=False); state.setObjectName("dmPlayersState")
+        bl.addWidget(state)
+
+        def show_state(open_, w=state):
+            w.setText(("●  Their window is open" if open_ else "○  Their window is shut: Players' window opens it"))
+            w.setStyleSheet(f"color:{PURP2 if open_ else TEXT2};font-size:{FS_SMALL}px;")
+        self._pv_live.append(show_state)
+        self._check(bl, "Fog of war", V.fog(self.map())["on"], self._set_fog_on,
+                    "They see only what their characters have seen")
+        self._check(bl, "Live: every change at once", link.live,
+                    lambda on: (setattr(link, "live", bool(on)), on and link.publish(), self.players_state()),
+                    "Off: they see your changes when you Show players (Ctrl+Enter); a new turn shows at once")
+        self._check(bl, "Follow whose turn it is", link.follow,
+                    lambda on: (setattr(link, "follow", bool(on)), on and link._follow()),
+                    "Their view goes to the character whose turn it is")
+        three = self._check(bl, "Their map in 3D", link.three_d, link.set_3d)
+        three.setEnabled(map_3d.available())
+        if not map_3d.available():
+            three.setToolTip(map_3d.why_not())
+        self._check(bl, "Show their fog on my map", link.preview,
+                    lambda on: (setattr(link, "preview", bool(on)), self.canvas.update()),
+                    "What they don't see is shaded on your map too")
+
+        def eyes(k):
+            link.eyes = k
+            link.publish()
+        bl.addWidget(_h("Whose eyes they see through", TEXT2, FS_SMALL))
+        bl.addWidget(self._combo([("The whole party", None)] + [(st["name"], key) for key, _p, _c, st
+                                                                              in self.screen._party],
+                                                link.eyes, eyes, "Whose eyes the players see through"))
+        g = QGridLayout(); g.setSpacing(6)
+        for i, (text, colour, fn, needs, tip) in enumerate((
+                ("Send them my view", TEAL, link.send_view, True, "Their camera goes where yours is"),
+                ("Fit their view", TEAL, link.fit_view, True, "Their camera fits the whole map"),
+                ("Show all this floor", TEAL, lambda: self._fog_all(True), False,
+                 "Clear their fog on this floor"),
+                ("Forget what they saw", CRIMSON, lambda: self._fog_all(False), False,
+                 "Fog all of this floor again, for them"))):
+            b = _btn(text, colour, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
+            b.setToolTip(tip); b.clicked.connect(lambda _c=False, fn=fn: fn())
+            g.addWidget(b, i // 2, i % 2)
+            if needs:
+                self._pv_live.append(lambda open_, b=b: b.setEnabled(link.window is not None))
+        bl.addLayout(g)
+        bl.addWidget(_h("On their window: right-drag moves the view, middle-drag turns it, the wheel zooms, a "
+                        "click pings (Alt+click pings from here). F11 there for full screen.", TEXT2, FS_SMALL))
+        for fn in self._pv_live:
+            fn(link.is_open())
 
     def _set_grid(self, on):
         self.push_undo()

@@ -4,6 +4,7 @@ A map is a grid of 5-ft squares, with one or more floors (a building's
 storeys, a cellar). On each floor:
   cells   squares with ground in them: "floor", "difficult", a liquid
           ("water", "deep", "mud", "lava", "acid"), "ice" or "pit"
+  looks   what a square of dry ground looks like (LOOKS: stone, planks, sand...)
   edges   walls, doors and windows, each one square long, on the lines
           between squares or corner to corner across one (for caves):
           "x,y,h" (x,y)-(x+1,y)    "x,y,v" (x,y)-(x,y+1)
@@ -27,7 +28,7 @@ light sources put down on a floor ({"id", "floor", "x", "y", "name",
 "bright", "dim"}), and a floor's "light" is its own: "bright", "dim" or
 "dark" (see dm_vision.py, which also keeps the fog of war in m["fog"]).
 "props" are blocks standing on a floor, for crates, chests, tables,
-carts, pillars: {"id", "floor", "name", "x", "y" (its middle, in
+carts, pillars (or ready-made models, "shape": "model": see dm_decor.py): {"id", "floor", "name", "x", "y" (its middle, in
 squares), "w", "d", "h" (width, depth and height in feet), "angle",
 "colour", "sides", "top"}. "sides" are its four sides (back, right,
 front, left, as it faces with no turn: back is up the map) and "top" its
@@ -57,6 +58,11 @@ TERRAIN_NAMES = {"floor": "Floor", "difficult": "Difficult terrain", "water": "W
                  "deep": "Deep water (swim)", "mud": "Mud, swamp", "ice": "Ice (slippery)", "lava": "Lava",
                  "acid": "Acid, slime", "pit": "Pit"}
 LIQUIDS = {"water", "deep", "mud", "lava", "acid"}
+# what dry ground looks like (floor or difficult terrain): its look, kept apart from how it plays
+LOOKS = ("stone", "cobbles", "planks", "dirt", "grass", "sand", "gravel", "snow", "rug")
+LOOK_NAMES = {"stone": "Stone slabs", "cobbles": "Cobbles", "planks": "Planks", "dirt": "Dirt", "grass": "Grass",
+              "sand": "Sand", "gravel": "Gravel", "snow": "Snow", "rug": "Rug, carpet"}
+HAS_LOOK = {"floor", "difficult"}
 EDGE_KINDS = ("wall", "door", "open", "window")      # "open": a door standing open
 SIZES = ("Tiny", "Small", "Medium", "Large", "Huge", "Gargantuan")
 SIZE_SQUARES = {"Tiny": 1, "Small": 1, "Medium": 1, "Large": 2, "Huge": 3, "Gargantuan": 4}
@@ -141,7 +147,7 @@ def new_id() -> str:
 def blank_map(name="New map", w=30, h=20) -> dict:
     return {"id": new_id(), "name": name, "w": int(w), "h": int(h),
             "floors": [{"id": "f0", "name": "Ground floor", "level": 0}],
-            "cells": {"f0": {}}, "edges": {"f0": {}}, "lines": {"f0": []},
+            "cells": {"f0": {}}, "edges": {"f0": {}}, "lines": {"f0": []}, "looks": {"f0": {}},
             "stairs": [], "pieces": [], "areas": [], "lights": [], "props": [], "marks": [], "twinkles": [],
             "grid": True}
 
@@ -152,7 +158,7 @@ def tidy(m: dict) -> dict:
     m.setdefault("w", 30); m.setdefault("h", 20)
     if not m.get("floors"):
         m["floors"] = [{"id": "f0", "name": "Ground floor", "level": 0}]
-    for key in ("cells", "edges"):
+    for key in ("cells", "edges", "looks"):
         m.setdefault(key, {})
         for f in m["floors"]:
             m[key].setdefault(f["id"], {})
@@ -163,6 +169,125 @@ def tidy(m: dict) -> dict:
         m.setdefault(key, [])
     m.setdefault("grid", True)
     return m
+
+
+def looks(m, fid) -> dict:
+    """{"x,y": look} for the squares of a floor given a look (dry ground only)."""
+    return m.setdefault("looks", {}).setdefault(fid, {})
+
+
+def set_ground(m, fid, x, y, t, look=None):
+    """Lay ground t on a square ("" rubs it out). look: what dry ground
+    looks like ("" plain, None leaves it). t "look" changes only the look
+    of dry ground already there."""
+    key, cells, lk = f"{x},{y}", m["cells"][fid], looks(m, fid)
+    if t == "look":
+        if cells.get(key) not in HAS_LOOK or look is None:
+            return
+    elif not t:
+        cells.pop(key, None); lk.pop(key, None)
+        return
+    else:
+        cells[key] = t
+        if t not in HAS_LOOK:
+            lk.pop(key, None)
+            return
+    if look:
+        lk[key] = look
+    elif look == "":
+        lk.pop(key, None)
+
+
+MAX_SIZE = 300      # squares across or down, at most
+
+
+def shift_map(m, dx, dy):
+    """Move everything on the map dx, dy squares (whole squares), on every
+    floor: the ground, walls, lines, pieces, props, pictures, the fog."""
+    if not dx and not dy:
+        return
+
+    def ck(k):
+        x, y = map(int, k.split(","))
+        return f"{x + dx},{y + dy}"
+    for key in ("cells", "looks"):
+        for fid, d in m.get(key, {}).items():
+            m[key][fid] = {ck(k): v for k, v in d.items()}
+    for fid, d in m.get("edges", {}).items():
+        new = {}
+        for k, v in d.items():
+            x, y, o = parse_ekey(k)
+            new[ekey(x + dx, y + dy, o)] = v
+        m["edges"][fid] = new
+    for lns in m.get("lines", {}).values():
+        for ln in lns:
+            ln["pts"] = [[px + dx, py + dy] for px, py in ln["pts"]]
+    for key in ("stairs", "pieces", "areas", "lights", "props", "twinkles"):
+        for o in m.get(key, []):
+            if "x" in o:
+                o["x"] += dx; o["y"] += dy
+            if isinstance(o.get("from_at"), list) and len(o["from_at"]) >= 2:
+                o["from_at"][0] += dx; o["from_at"][1] += dy
+    for mk in m.get("marks", []):
+        mk["cells"] = [ck(k) for k in mk.get("cells", [])]
+    for f in m.get("floors", []):
+        img = f.get("image")
+        if img:
+            img["x"] = img.get("x", 0) + dx; img["y"] = img.get("y", 0) + dy
+    fog = m.get("fog") or {}
+    for part in ("explored", "revealed"):
+        for fid, keys in (fog.get(part) or {}).items():
+            fog[part][fid] = [ck(k) for k in keys]
+
+
+def content_bounds(m):
+    """The squares what's been built covers, on all floors: (x0, y0, x1, y1),
+    or None for an empty map. (Pieces and spell areas don't count: they
+    move about on what's there.)"""
+    xs, ys = [], []
+    for d in m.get("cells", {}).values():
+        for k in d:
+            x, y = map(int, k.split(","))
+            xs += [x, x + 1]; ys += [y, y + 1]
+    for d in m.get("edges", {}).values():
+        for k in d:
+            for x, y in edge_points(k):
+                xs.append(x); ys.append(y)
+    for lns in m.get("lines", {}).values():
+        for ln in lns:
+            for x, y in ln["pts"]:
+                xs.append(x); ys.append(y)
+    for pr in m.get("props", []):
+        for x, y in prop_outline(pr):
+            xs.append(x); ys.append(y)
+    for st in m.get("stairs", []):
+        xs += [st["x"], st["x"] + st.get("w", 1)]; ys += [st["y"], st["y"] + st.get("h", 1)]
+    for key in ("lights", "twinkles"):
+        for o in m.get(key, []):
+            xs.append(o["x"]); ys.append(o["y"])
+    if not xs:
+        return None
+    return math.floor(min(xs)), math.floor(min(ys)), math.ceil(max(xs)), math.ceil(max(ys))
+
+
+def grow_to_fit(m, margin=1):
+    """Make the map big enough for what's on it: anything built past its
+    right or bottom edge widens it; past its left or top edge, everything
+    moves over to make room. It never shrinks. The (dx, dy) everything was
+    moved by."""
+    b = content_bounds(m)
+    if not b:
+        return 0, 0
+    x0, y0, x1, y1 = b
+    dx = margin - x0 if x0 < 0 else 0
+    dy = margin - y0 if y0 < 0 else 0
+    dx, dy = min(dx, MAX_SIZE), min(dy, MAX_SIZE)
+    if dx or dy:
+        shift_map(m, dx, dy)
+    w = max(m["w"] + dx, x1 + dx + (margin if x1 > m["w"] else 0))
+    h = max(m["h"] + dy, y1 + dy + (margin if y1 > m["h"] else 0))
+    m["w"], m["h"] = min(MAX_SIZE, int(w)), min(MAX_SIZE, int(h))
+    return dx, dy
 
 
 def floor_ids(m):
@@ -178,6 +303,7 @@ def add_floor(m, name, level) -> str:
     m["floors"].append({"id": fid, "name": name, "level": int(level)})
     m["floors"].sort(key=lambda f: f["level"])
     m["cells"][fid] = {}; m["edges"][fid] = {}; m.setdefault("lines", {})[fid] = []
+    m.setdefault("looks", {})[fid] = {}
     return fid
 
 
@@ -186,6 +312,7 @@ def remove_floor(m, fid):
         return
     m["floors"] = [f for f in m["floors"] if f["id"] != fid]
     m["cells"].pop(fid, None); m["edges"].pop(fid, None); m.get("lines", {}).pop(fid, None)
+    m.get("looks", {}).pop(fid, None)
     for key in ("stairs", "pieces", "areas", "lights", "props", "marks", "twinkles"):
         m[key] = [o for o in m.get(key, []) if o.get("floor") != fid]
     for s in m["stairs"]:
@@ -273,12 +400,71 @@ def nearest_edge(px, py):
     return best
 
 
+def nearest_wall(m, fid, px, py, reach=1.0):
+    """The wall (or door, or window) nearest a point, within reach squares,
+    and how far: where a door goes. None when there's no wall that near."""
+    have = m["edges"].get(fid, {})
+    best = None
+    fx, fy = math.floor(px), math.floor(py)
+    for x in range(fx - 1, fx + 2):
+        for y in range(fy - 1, fy + 2):
+            for o in ("h", "v", "d", "a"):
+                k = ekey(x, y, o)
+                if k not in have:
+                    continue
+                (ax, ay), (bx, by) = edge_points(k)
+                d = _point_seg_dist(px, py, ax, ay, bx, by) + (0.08 if o in "da" else 0.0)
+                if d <= reach and (best is None or d < best[1]):
+                    best = (k, d)
+    return best
+
+
+def door_spot(m, fid, px, py):
+    """Where the door tool puts a door: on the nearest wall, if there's one
+    within a square; else on the edge right under the pointer."""
+    near = nearest_wall(m, fid, px, py)
+    if near:
+        return near
+    near = nearest_edge(px, py)
+    return near if near and near[1] < 0.3 else None
+
+
 def _point_seg_dist(px, py, ax, ay, bx, by):
     vx, vy = bx - ax, by - ay
     L = vx * vx + vy * vy
     t = 0 if L == 0 else max(0, min(1, ((px - ax) * vx + (py - ay) * vy) / L))
     cx, cy = ax + t * vx, ay + t * vy
     return math.hypot(px - cx, py - cy)
+
+
+def wall_snap(m, fid, px, py, r_end=0.2, r_line=0.1):
+    """Where a traced point should land, pulled gently onto what's already
+    drawn: an end or corner of a wall, door, window or traced line within
+    r_end squares, else a point on one of their lines within r_line.
+    ((x, y), "end" | "line"), or None when nothing is that close."""
+    segs = [(*edge_points(k)[0], *edge_points(k)[1]) for k in m["edges"].get(fid, {})
+            if abs(edge_points(k)[0][0] - px) <= 1.5 and abs(edge_points(k)[0][1] - py) <= 1.5]
+    pts = [(ax, ay) for ax, ay, _bx, _by in segs] + [(bx, by) for _ax, _ay, bx, by in segs]
+    for ln in m.get("lines", {}).get(fid, []):
+        p = ln["pts"]
+        for (ax, ay), (bx, by) in zip(p, p[1:]):
+            segs.append((ax, ay, bx, by))
+        pts.extend((x, y) for x, y in p)
+    best = min(pts, key=lambda q: math.hypot(q[0] - px, q[1] - py), default=None)
+    if best is not None and math.hypot(best[0] - px, best[1] - py) <= r_end:
+        return (float(best[0]), float(best[1])), "end"
+    near, nd = None, r_line
+    for ax, ay, bx, by in segs:
+        vx, vy = bx - ax, by - ay
+        L = vx * vx + vy * vy
+        if not L:
+            continue
+        t = max(0.0, min(1.0, ((px - ax) * vx + (py - ay) * vy) / L))
+        cx, cy = ax + t * vx, ay + t * vy
+        d = math.hypot(px - cx, py - cy)
+        if d <= nd:
+            near, nd = (round(cx, 3), round(cy, 3)), d
+    return (near, "line") if near else None
 
 
 def blocking_segments(m, fid, kinds=("wall", "door", "window")) -> list:
@@ -304,7 +490,14 @@ def new_prop(fid, name, x, y, w, d, h, angle=0, colour=None, form=None, shape=No
 
 
 def prop_shape(pr) -> str:
-    return pr.get("shape") if pr.get("shape") in PROP_SHAPES else "box"
+    """"box", "cylinder", "sphere", "cone", "pyramid", or "model" (a
+    ready-made one: see dm_decor.py)."""
+    s = pr.get("shape")
+    return s if s in PROP_SHAPES or (s == "model" and pr.get("model")) else "box"
+
+
+def is_model(pr) -> bool:
+    return prop_shape(pr) == "model"
 
 
 def is_round(pr) -> bool:
@@ -317,6 +510,9 @@ ROUND_SIDES = 16
 def prop_outline(pr) -> list:
     """Its outline seen from above, in squares: the four corners of a block,
     or a ring of points round a cylinder."""
+    if is_model(pr):
+        from dnd_app.core import dm_decor
+        return dm_decor.outline(pr)
     if not is_round(pr):
         return prop_corners(pr)
     r = pr["w"] / SQUARE_FT / 2
@@ -354,6 +550,14 @@ def prop_corners(pr) -> list:
             for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
 
 
+def pick_outline(pr) -> list:
+    """Where clicking picks it: a tall tree by its crown too, not just its trunk."""
+    if is_model(pr):
+        from dnd_app.core import dm_decor
+        return dm_decor.outline(pr, whole=True)
+    return prop_outline(pr)
+
+
 def prop_segments(m, fid, tall_only=True) -> list:
     """The sides of the blocks (only those tall enough to hide behind)."""
     out = []
@@ -368,7 +572,7 @@ def prop_segments(m, fid, tall_only=True) -> list:
 
 def prop_at(m, fid, x, y):
     for pr in reversed(m.get("props", [])):
-        if pr.get("floor") == fid and _in_poly(x, y, prop_outline(pr)):
+        if pr.get("floor") == fid and _in_poly(x, y, pick_outline(pr)):
             return pr
     return None
 
@@ -718,7 +922,10 @@ def region_contents(m, fid, rect) -> dict:
         inside = [(x - x0, y - y0) for x, y in mark_cells(mk) if x0 <= x < x1 and y0 <= y < y1]
         if mk.get("floor") == fid and inside:
             marks.append({**clone(mk), "cells": [f"{x},{y}" for x, y in inside]})
-    return {"cells": cells, "edges": edges, "lines": lines, "marks": marks, "w": x1 - x0, "h": y1 - y0}
+    lk = {f"{x - x0},{y - y0}": v for k, v in looks(m, fid).items()
+          for x, y in [map(int, k.split(","))] if x0 <= x < x1 and y0 <= y < y1}
+    return {"cells": cells, "edges": edges, "lines": lines, "marks": marks, "looks": lk,
+            "w": x1 - x0, "h": y1 - y0}
 
 
 def _line_in(ln, rect):
@@ -732,6 +939,7 @@ def clear_region(m, fid, rect):
         x, y = map(int, k.split(","))
         if x0 <= x < x1 and y0 <= y < y1:
             del m["cells"][fid][k]
+            looks(m, fid).pop(k, None)
     for k in list(m["edges"][fid]):
         (ax, ay), (bx, by) = edge_points(k)
         if x0 <= min(ax, bx) and max(ax, bx) <= x1 and y0 <= min(ay, by) and max(ay, by) <= y1:
@@ -746,6 +954,10 @@ def paste_region(m, fid, region, x, y):
         cx, cy = map(int, k.split(","))
         if 0 <= cx + x < m["w"] and 0 <= cy + y < m["h"]:
             m["cells"][fid][f"{cx + x},{cy + y}"] = t
+    for k, v in region.get("looks", {}).items():
+        cx, cy = map(int, k.split(","))
+        if 0 <= cx + x < m["w"] and 0 <= cy + y < m["h"]:
+            looks(m, fid)[f"{cx + x},{cy + y}"] = v
     for k, kind in region["edges"].items():
         ex, ey, o = parse_ekey(k)
         m["edges"][fid][ekey(ex + x, ey + y, o)] = kind

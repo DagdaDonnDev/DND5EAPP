@@ -56,6 +56,7 @@ class Snapshot:
             cx, cy = M.piece_centre(pc)
             viewers.append((cx, cy, int(st.get("darkvision") or 0)))
         view = V.players_view(m, fid, viewers)
+        self.darkvision = max((v[2] for v in viewers), default=0)
         self.seen, self.known = view["seen"], view["known"]
         self.fog_on = V.fog(m)["on"]
         self.m = M.clone(m)
@@ -421,7 +422,8 @@ class PlayersWindow(QWidget):
         sc = D.build(m, snap.fid, area_cells=lambda a: board.area_cells(m, a), seen=snap.seen,
                      known=snap.known, shown=snap.shown, dm=False, turn=snap.turn,
                      record=lambda pc: snap.records.get(pc["id"], (None, 0, "?")), entry=snap.entries.get,
-                     stats=self.link.page.screen._stats, darkness=board.dark_cells(m, snap.fid))
+                     stats=self.link.page.screen._stats, darkness=board.dark_cells(m, snap.fid),
+                     darkvision=getattr(snap, "darkvision", 0))
         sc["map_id"] = snap.map_id
         sc["floor_y"] = D.floor_y(m, snap.fid)
         img = sc.get("picture")

@@ -159,9 +159,10 @@ def detect_grid(img: QImage):
             "x0": phx / period, "y0": phy / period, "sure": min(sx, sy), "px": period / f}
 
 
-def setup_picture(page):
+def setup_picture(page, title=None):
     """Ask for a picture and how big it is. ({"file", "x", "y", "w",
-    "opacity"}, hide the map's grid: True/False/None) or None."""
+    "opacity"}, hide the map's grid: True/False/None) or None. title, a
+    list: the file's name (without its ending) is put in it."""
     from PySide6.QtWidgets import QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QHBoxLayout, QSpinBox
     from dnd_app.core import dm_screen as dm
     from dnd_app.ui_desktop.popups import Popup, Tell
@@ -176,6 +177,9 @@ def setup_picture(page):
         Tell.warning(page, "Can't open that", "That file isn't a picture this can read.")
         return None
     name = dm.import_image(path)
+    if title is not None:
+        import os
+        title.append(os.path.splitext(os.path.basename(path))[0].replace("_", " ").strip() or "Map")
     found = detect_grid(img)
     if found:
         d = Popup(page, "It has a grid",

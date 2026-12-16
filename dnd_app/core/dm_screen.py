@@ -84,6 +84,61 @@ def image_path(name: str) -> str:
     return os.path.join(images_dir(), os.path.basename(name or ""))
 
 
+MAP_EXT = ".mimicmap"
+
+
+def export_map(m: dict, path: str):
+    """A map to a file, for another campaign or another DM: its floors,
+    walls, ground, scenery, lights and marks, and the pictures under it.
+    Not the creatures on it, the spells cast or what the players have seen."""
+    import base64
+    from dnd_app.core import dm_map as M
+    out = M.clone(m)
+    out["pieces"], out["areas"] = [], []
+    out.pop("fog", None)
+    pictures = {}
+    for f in out["floors"]:
+        name = (f.get("image") or {}).get("file")
+        if name and os.path.exists(image_path(name)):
+            with open(image_path(name), "rb") as fh:
+                pictures[name] = base64.b64encode(fh.read()).decode("ascii")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"mimic_map": 1, "map": out, "pictures": pictures}, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def import_map(path: str) -> dict:
+    """A map from a file export_map wrote, as a new map (its pictures copied in)."""
+    import base64
+    import hashlib
+    from dnd_app.core import dm_map as M
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict) or "mimic_map" not in data or not isinstance(data.get("map"), dict):
+        raise ValueError("That isn't a map saved from a DM screen.")
+    m = M.tidy(data["map"])
+    m["id"] = M.new_id()
+    m["pieces"], m["areas"] = [], []
+    m.pop("fog", None)
+    names = {}
+    for name, b64 in (data.get("pictures") or {}).items():
+        raw = base64.b64decode(b64)
+        new = hashlib.sha1(raw).hexdigest()[:16] + (os.path.splitext(name)[1].lower() or ".png")
+        os.makedirs(images_dir(), exist_ok=True)
+        dest = image_path(new)
+        if not os.path.exists(dest):
+            with open(dest + ".tmp", "wb") as fh:
+                fh.write(raw)
+            os.replace(dest + ".tmp", dest)
+        names[name] = new
+    for f in m["floors"]:
+        img = f.get("image")
+        if img and img.get("file") in names:
+            img["file"] = names[img["file"]]
+    return m
+
+
 def state_path(campaign: str) -> str:
     return os.path.join(dm_dir(), _safe(campaign) + ".json")
 
@@ -257,6 +312,12 @@ def damage(rec: dict, amount: int) -> None:
 
 def heal(rec: dict, amount: int, max_hp: int) -> None:
     rec["hp"] = min(max_hp, rec.get("hp", 0) + max(0, int(amount)))
+
+
+def set_hp(rec: dict, now: int, most: int) -> None:
+    """A monster's hit points set outright: now, and at most (its maximum)."""
+    rec["max"] = max(1, int(most))
+    rec["hp"] = max(0, min(rec["max"], int(now)))
 
 
 def set_temp(rec: dict, amount: int) -> None:

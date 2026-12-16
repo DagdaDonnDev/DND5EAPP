@@ -39,6 +39,12 @@ DARKS = (("Darkness (spell)", 15, "magic"), ("Deep shadow", 10, "plain"))
 DARK_NAMES = {"magic": "Magical darkness", "plain": "Deep shadow"}
 
 
+def lit(o) -> bool:
+    """Is a light (or darkness) on? Any of them can be put out and lit
+    again: a light put down, one carried, a campfire."""
+    return o.get("lit", True) is not False
+
+
 def light_preset(name):
     return next((l for l in LIGHTS if l[0] == name), None)
 
@@ -134,16 +140,56 @@ def light_levels(m, fid, lights, segs=None) -> dict:
     return out
 
 
+def reach_outline(x, y, r, segs, steps=120) -> list:
+    """The outline of what a light (or anything spreading from a point)
+    reaches out to r squares, cut short where walls stop it: [(x, y), ...]
+    round the point, in order. Rays go out evenly and either side of
+    every wall end, so the shadow edges are sharp."""
+    if r <= 0:
+        return []
+    near = [sg for sg in segs
+            if min(sg[0], sg[2]) <= x + r and max(sg[0], sg[2]) >= x - r
+            and min(sg[1], sg[3]) <= y + r and max(sg[1], sg[3]) >= y - r]
+    angles = [i * 2 * math.pi / steps for i in range(steps)]
+    for sx0, sy0, sx1, sy1 in near:
+        for ex, ey in ((sx0, sy0), (sx1, sy1)):
+            if math.hypot(ex - x, ey - y) <= r + 1e-9:
+                a = math.atan2(ey - y, ex - x)
+                angles += [a - 1e-4, a + 1e-4]
+    angles = sorted(a % (2 * math.pi) for a in angles)
+    out = []
+    for a in angles:
+        dx, dy = math.cos(a), math.sin(a)
+        t = r
+        for cx, cy, ex, ey in near:
+            qx, qy = ex - cx, ey - cy
+            den = dx * qy - dy * qx
+            if abs(den) < 1e-12:
+                continue
+            tt = ((cx - x) * qy - (cy - y) * qx) / den
+            u = ((cx - x) * dy - (cy - y) * dx) / den
+            if 1e-9 < tt < t and -1e-9 <= u <= 1 + 1e-9:
+                t = tt
+        out.append((x + dx * t, y + dy * t))
+    return out
+
+
 def map_lights(m, fid) -> list:
-    """Every light on the floor: those placed on it and those carried."""
+    """Every light on the floor: those placed on it, those carried, and
+    the scenery that burns (a campfire)."""
     out = [(l["x"], l["y"], l.get("bright", 20), l.get("dim", 20))
-           for l in m.get("lights", []) if l.get("floor") == fid and not l.get("dark")]
+           for l in m.get("lights", []) if l.get("floor") == fid and not l.get("dark") and lit(l)]
     for p in m["pieces"]:
-        if p.get("floor") == fid and p.get("light"):
+        if p.get("floor") == fid and p.get("light") and lit(p):
             pre = light_preset(p["light"])
             if pre:
                 cx, cy = M.piece_centre(p)
                 out.append((cx, cy, pre[1], pre[2]))
+    for pr in m.get("props", []):              # a campfire put down, while it's lit
+        if pr.get("floor") == fid and pr.get("light") and lit(pr):
+            pre = light_preset(pr["light"])
+            if pre:
+                out.append((pr["x"], pr["y"], pre[1], pre[2]))
     return out
 
 
@@ -151,9 +197,9 @@ def dark_sources(m, fid) -> list:
     """[(x, y, reach ft, "magic" | "plain")]: darkness put down, and carried
     (Darkness cast on something someone holds)."""
     out = [(l["x"], l["y"], l.get("bright", 15), l["dark"])
-           for l in m.get("lights", []) if l.get("floor") == fid and l.get("dark")]
+           for l in m.get("lights", []) if l.get("floor") == fid and l.get("dark") and lit(l)]
     for p in m["pieces"]:
-        if p.get("floor") == fid and p.get("light"):
+        if p.get("floor") == fid and p.get("light") and lit(p):
             pre = dark_preset(p["light"])
             if pre:
                 cx, cy = M.piece_centre(p)

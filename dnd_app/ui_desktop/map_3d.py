@@ -90,6 +90,7 @@ Item {
     property int tick: 0
     property string dragging: ""
     property point last
+    property point rdown
     function moved() { tick++; Qt.callLater(function() { tick++ }) }   // (again once the view has its new size)
     onYawChanged: moved(); onPitchChanged: moved(); onDistChanged: moved(); onTargetChanged: moved()
     onWidthChanged: moved(); onHeightChanged: moved()
@@ -136,14 +137,34 @@ Item {
             eulerRotation: Qt.vector3d(root.pitch, root.yaw, 0)
             PerspectiveCamera { id: cam; z: root.dist; clipNear: 0.05; clipFar: 3000; fieldOfView: 40 }
         }
-        // high over the camera's usual side, and a weaker fill from behind
-        DirectionalLight { eulerRotation: Qt.vector3d(-55, -30, 0); brightness: 0.85
-                           ambientColor: Qt.rgba(0.28, 0.29, 0.33, 1)
+        // high over the camera's usual side, and a weaker fill from behind:
+        // daylight, dusk or night, as the floor is lit and as whoever looks sees it
+        DirectionalLight { eulerRotation: Qt.vector3d(-55, -30, 0); brightness: mimic.sun
+                           color: mimic.sunColour; ambientColor: mimic.ambient
                            castsShadow: true; shadowFactor: 45; shadowMapQuality: Light.ShadowMapQualityVeryHigh
                            // (sized for this scene: a square is 1 unit, where Quick 3D expects 100)
                            shadowMapFar: root.dist * 3; shadowBias: 0.05; pcfFactor: 0.02
                            softShadowQuality: Light.PCF8 }
-        DirectionalLight { eulerRotation: Qt.vector3d(-25, 150, 0); brightness: 0.3; color: "#e8ecf5" }
+        DirectionalLight { eulerRotation: Qt.vector3d(-25, 150, 0); brightness: mimic.fill; color: "#e8ecf5" }
+        // the light the torches, lanterns and spells give: bright out to their
+        // bright light, fading through their dim light; the biggest cast shadows
+        Repeater3D {
+            model: mimic.glows
+            delegate: PointLight {
+                required property var modelData
+                required property int index
+                position: Qt.vector3d(modelData.x, modelData.y, modelData.z)
+                color: modelData.colour
+                brightness: mimic.glow
+                // 1 / (1 + q d^2): half as bright at the edge of its bright light
+                // (Quick 3D scales quadraticFade by 0.0001)
+                quadraticFade: 10000 / (modelData.bright * modelData.bright)
+                castsShadow: index < 6
+                shadowFactor: 80; shadowMapQuality: Light.ShadowMapQualityHigh
+                shadowMapFar: modelData.reach * 1.6 + 2; shadowBias: 0.02; pcfFactor: 0.02
+                softShadowQuality: Light.PCF4
+            }
+        }
 
         // the table it all stands on: a pool of light under the map, fading into the dark
         Model {
@@ -171,10 +192,26 @@ Item {
             eulerRotation.x: -90
             position: mimic.picturePos
             scale: mimic.pictureScale
-            materials: PrincipledMaterial { lighting: PrincipledMaterial.NoLighting
+            materials: PrincipledMaterial { roughness: 1; metalness: 0; specularAmount: 0
                                             baseColorMap: Texture { textureData: mimic.pictureTex } }
         }
 
+        // the ready-made trees, rocks and camp things, each as its maker made it
+        Repeater3D {
+            model: mimic.decor
+            delegate: Node {
+                required property var modelData
+                position: Qt.vector3d(modelData.x, 0, modelData.z)
+                eulerRotation.y: modelData.yaw
+                opacity: modelData.dim ? 0.3 : 1.0
+                Model {
+                    geometry: mimic.decorMesh(modelData.key)
+                    scale: Qt.vector3d(modelData.scale, modelData.scale, modelData.scale)
+                    materials: PrincipledMaterial { vertexColorsEnabled: true; roughness: 0.9; metalness: 0
+                                                    cullMode: Material.NoCulling }
+                }
+            }
+        }
         Repeater3D {
             model: mimic.pieces
             delegate: Node {
@@ -339,6 +376,7 @@ Item {
             glide.stop()
             root.last = Qt.point(e.x, e.y)
             root.forceActiveFocus()
+            if (e.button === Qt.RightButton) root.rdown = Qt.point(e.x, e.y)
             if (e.button !== Qt.LeftButton) return
             var hit = view.pick(e.x, e.y)
             var name = hit.objectHit ? hit.objectHit.objectName : ""
@@ -369,6 +407,13 @@ Item {
             }
         }
         onReleased: function(e) {
+            if (e.button === Qt.RightButton && Math.abs(e.x - root.rdown.x) + Math.abs(e.y - root.rdown.y) < 5) {
+                // a right-click, not a pan: a piece's eyes (or back from them)
+                var hit = view.pick(e.x, e.y)
+                var name = hit.objectHit ? hit.objectHit.objectName : ""
+                mimic.rightClick(name.indexOf("piece:") === 0 ? name.substring(6) : "")
+                return
+            }
             if (e.button === Qt.LeftButton && root.dragging !== "") {
                 mimic.dropPiece(root.dragging)
                 root.dragging = ""
@@ -400,7 +445,10 @@ class Bridge(QObject):
     def __init__(self, view):
         super().__init__(view)          # (it goes with the view)
         self.view = view
-        self._pieces, self._twinkles, self._lights = [], [], []
+        self._pieces, self._twinkles, self._lights, self._glows = [], [], [], []
+        self._decor, self._decor_mesh = [], {}
+        self._sun, self._fill, self._glow = 0.85, 0.3, 0.45
+        self._sun_colour, self._ambient = QColor("#ffffff"), QColor.fromRgbF(0.28, 0.29, 0.33)
         self._chess = {}
         self._portraits = {}
         self._pic = None
@@ -418,6 +466,13 @@ class Bridge(QObject):
     def _get_pieces(self): return self._pieces
     def _get_twinkles(self): return self._twinkles
     def _get_lights(self): return self._lights
+    def _get_glows(self): return self._glows
+    def _get_decor(self): return self._decor
+    def _get_sun(self): return self._sun
+    def _get_fill(self): return self._fill
+    def _get_glow(self): return self._glow
+    def _get_sun_colour(self): return self._sun_colour
+    def _get_ambient(self): return self._ambient
     def _get_pic_on(self): return self._pic is not None
     def _get_pic(self): return self._pic
     def _get_pic_pos(self): return self._pic_pos
@@ -433,6 +488,13 @@ class Bridge(QObject):
     pieces = Property("QVariantList", _get_pieces, notify=changed)
     twinkles = Property("QVariantList", _get_twinkles, notify=changed)
     lights = Property("QVariantList", _get_lights, notify=changed)
+    glows = Property("QVariantList", _get_glows, notify=changed)
+    decor = Property("QVariantList", _get_decor, notify=changed)
+    sun = Property(float, _get_sun, notify=changed)
+    fill = Property(float, _get_fill, notify=changed)
+    glow = Property(float, _get_glow, notify=changed)
+    sunColour = Property(QColor, _get_sun_colour, notify=changed)
+    ambient = Property(QColor, _get_ambient, notify=changed)
     pictureOn = Property(bool, _get_pic_on, notify=changed)
     pictureTex = Property(QObject, _get_pic, notify=changed)
     picturePos = Property(QVector3D, _get_pic_pos, notify=changed)
@@ -450,6 +512,17 @@ class Bridge(QObject):
         if name not in self._chess:
             self._chess[name] = _keep(_chess_geometry(name if name in M_GLYPHS else "pawn"), self.view.anchor)
         return self._chess[name]
+
+    @Slot(str, result=QObject)
+    def decorMesh(self, key):
+        """A ready-made model's shape (made once, then shared)."""
+        if key not in self._decor_mesh:
+            from dnd_app.core import dm_decor
+            floats = dm_decor.mesh(key)
+            if not len(floats):
+                return None
+            self._decor_mesh[key] = _keep(_mesh_geometry(floats), self.view.anchor)
+        return self._decor_mesh[key]
 
     @Slot(str, result=QObject)
     def portrait(self, key):
@@ -478,6 +551,12 @@ class Bridge(QObject):
     @Slot(str)
     def dropPiece(self, pid):
         self.view.drop_piece(pid)
+
+    @Slot(str)
+    def rightClick(self, pid):
+        fn = getattr(self.view.owner, "right_click_3d", None)
+        if fn:
+            fn(pid)
 
 
 def _keep(obj, anchor=None):
@@ -692,6 +771,11 @@ def _widget_class():
                 b._ground_tex = _keep(_texture(_ground_image(b._back)), self.anchor)
             b._twinkles = sc["twinkles"]
             b._lights = sc["lights"]
+            b._glows = sc.get("glows", [])
+            b._decor = sc.get("decor", [])
+            md = sc.get("mood") or D.mood("bright")
+            b._sun, b._fill, b._glow = md["sun"], md["fill"], md["glow"]
+            b._sun_colour, b._ambient = QColor(md["sun_colour"]), QColor.fromRgbF(*md["ambient"])
             pic = sc.get("picture_image")
             if pic is not None:
                 key = sc.get("picture_key")

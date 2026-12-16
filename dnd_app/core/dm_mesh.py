@@ -15,6 +15,11 @@ build() gives:
            "colour", "rim", "key", "name", "hp", "sel", "turn", "down",
            "dim"}
   twinkles {"x", "y", "z", "colour"}; lights {"x", "y", "z", "colour"}
+           (the DM's markers for the lights put down)
+  glows    the light the sources give, for the view to light the scene
+           with: {"x", "y", "z", "colour", "bright", "reach"} (squares)
+  mood     the floor's own light as the view should show it (see mood())
+  decor    the ready-made models (trees, rocks...) for the view to place
   picture  the floor's picture: {"file", "x", "z", "w", "y"} or None
   centre, extent  where the floor is, to aim the camera
 What's lit and seen can be given (seen: {(x, y): "bright" | "dim" |
@@ -25,6 +30,7 @@ drawn at all, nor anything on them.
 import math
 from array import array
 
+from dnd_app.core import dm_decor
 from dnd_app.core import dm_map as M
 
 STOREY = 2.0          # 10 ft
@@ -36,6 +42,12 @@ FT = 1 / M.SQUARE_FT
 
 TERRAIN = {"floor": "#3d424b", "difficult": "#6d5a40", "water": "#2a6f9e", "deep": "#16477a",
            "mud": "#5e4a2c", "ice": "#a9d3e6", "lava": "#d9480f", "acid": "#5c940d", "pit": "#0b0c0e"}
+# what dry ground looks like (M.LOOKS): its colour, and how a square splits (slabs, boards, stones)
+LOOK = {"stone": "#7a7e86", "cobbles": "#6e6860", "planks": "#80573a", "dirt": "#5e4830", "grass": "#4a7a38",
+        "sand": "#c2a46c", "gravel": "#827c72", "snow": "#dfe6ee", "rug": "#7a2e33"}
+LOOK_SPLIT = {"stone": (2, 2), "cobbles": (3, 3), "planks": (1, 4), "dirt": (2, 2), "grass": (2, 2),
+              "sand": (2, 2), "gravel": (3, 3), "snow": (1, 1), "rug": (1, 1)}
+LOOK_GAP = {"stone": 0.02, "cobbles": 0.04, "planks": 0.012}
 DIP = {"water": -0.12, "deep": -0.2, "mud": -0.08, "lava": -0.15, "acid": -0.12}
 PIT = -1.2
 BASE = "#2b2f36"
@@ -61,6 +73,14 @@ def rgba(hex_colour, alpha=1.0, k=1.0, grey=False):
     if grey:
         r = g = b = 0.3 * r + 0.59 * g + 0.11 * b
     return (r * k, g * k, b * k, alpha)
+
+
+def rgba_lin(hex_colour, alpha=1.0, k=1.0, grey=False):
+    """rgba() for colours that should look as given under the lights (as
+    the ready-made models do): the colour turned linear first."""
+    r, g, b, a = rgba(hex_colour, alpha, 1.0, grey)
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in (r, g, b)]
+    return (lin[0] * k, lin[1] * k, lin[2] * k, a)
 
 
 class Mesh:
@@ -181,8 +201,42 @@ def floor_y(m, fid):
 
 # ── the parts ───────────────────────────────────────────────────────────────
 
+def _wobble(x, z, i, j, spread):
+    """A steady small change of shade for one part of a square."""
+    h = (x * 73856093 ^ z * 19349663 ^ i * 83492791 ^ j * 2654435761) & 0xffff
+    return 1.0 - spread + 2 * spread * h / 0xffff
+
+
+def _look_top(solid, x, z, top, g, look, k):
+    """A square of dry ground with a look: its slabs, boards or stones,
+    each a little lighter or darker, with dark joints between."""
+    nx, nz = LOOK_SPLIT.get(look, (1, 1))
+    gap = LOOK_GAP.get(look, 0.0)
+    col = LOOK.get(look, TERRAIN["floor"])
+    spread = 0.1 if look in ("stone", "planks", "cobbles") else 0.06
+    if gap:
+        solid.quad((x + g, top - 0.008, z + g), (x + 1 - g, top - 0.008, z + g), (x + 1 - g, top - 0.008, z + 1 - g),
+                   (x + g, top - 0.008, z + 1 - g), rgba_lin(col, k=k[0] * 0.5, grey=k[1]), (0.0, 1.0, 0.0))
+    w, d = (1 - 2 * g) / nx, (1 - 2 * g) / nz
+    for i in range(nx):
+        for j in range(nz):
+            off = 0.5 if look == "stone" and j % 2 and nx > 1 else 0.0     # slabs laid in courses
+            x0 = x + g + (i + off) * w
+            x1 = min(x + 1 - g, x0 + w)
+            x0 = max(x + g, x0)
+            z0, z1 = z + g + j * d, z + g + (j + 1) * d
+            c = rgba_lin(col, k=k[0] * _wobble(x, z, i, j, spread), grey=k[1])
+            solid.quad((x0 + gap, top, z0 + gap), (x1 - gap, top, z0 + gap), (x1 - gap, top, z1 - gap),
+                       (x0 + gap, top, z1 - gap), c, (0.0, 1.0, 0.0))
+            if off and i == 0:      # the half slab at the start of an offset course
+                solid.quad((x + g + gap, top, z0 + gap), (x0 - gap, top, z0 + gap), (x0 - gap, top, z1 - gap),
+                           (x + g + gap, top, z1 - gap), rgba_lin(col, k=k[0] * _wobble(x, z, 9, j, spread),
+                                                              grey=k[1]), (0.0, 1.0, 0.0))
+
+
 def _ground(solid, m, fid, shade):
     cells = m["cells"].get(fid, {})
+    looks = m.get("looks", {}).get(fid, {})
     have = {}
     for k, t in cells.items():
         x, y = map(int, k.split(","))
@@ -192,12 +246,23 @@ def _ground(solid, m, fid, shade):
         if k is None:
             continue
         top = DIP.get(t, 0.0) if t != "pit" else PIT
-        col = rgba(TERRAIN.get(t, TERRAIN["floor"]), k=k[0], grey=k[1])
-        edge = rgba(TERRAIN.get(t, TERRAIN["floor"]), k=k[0] * 0.55, grey=k[1])
+        look = looks.get(f"{x},{z}") if t in M.HAS_LOOK else None
+        hexc = LOOK.get(look) if look else TERRAIN.get(t, TERRAIN["floor"])
+        edge = (rgba_lin if look else rgba)(hexc, k=k[0] * 0.55, grey=k[1])
         # the square's top, a hair in from its edges so the grid shows
         g = 0.025 if m.get("grid", True) else 0.0
-        solid.quad((x + g, top, z + g), (x + 1 - g, top, z + g), (x + 1 - g, top, z + 1 - g),
-                   (x + g, top, z + 1 - g), col, (0.0, 1.0, 0.0))
+        if look:
+            _look_top(solid, x, z, top, g, look, k)
+            if t == "difficult":        # rough ground: a few low lumps
+                for i in range(3):
+                    cx, cz = x + 0.2 + 0.3 * i, z + 0.25 + 0.5 * ((x + z + i) % 2)
+                    solid.quad((cx - 0.06, top + 0.03, cz - 0.06), (cx + 0.06, top + 0.03, cz - 0.06),
+                               (cx + 0.06, top + 0.03, cz + 0.06), (cx - 0.06, top + 0.03, cz + 0.06),
+                               rgba_lin(hexc, k=k[0] * 0.7, grey=k[1]), (0.0, 1.0, 0.0))
+        else:
+            col = rgba(hexc, k=k[0], grey=k[1])
+            solid.quad((x + g, top, z + g), (x + 1 - g, top, z + g), (x + 1 - g, top, z + 1 - g),
+                       (x + g, top, z + 1 - g), col, (0.0, 1.0, 0.0))
         if g:
             solid.quad((x, top - 0.01, z), (x + 1, top - 0.01, z), (x + 1, top - 0.01, z + 1),
                        (x, top - 0.01, z + 1), rgba(BASE, k=k[0]), (0.0, 1.0, 0.0))
@@ -282,11 +347,31 @@ def _tree(solid, cx, cz, r):
     _cone(solid, cx, r * 1.55, cz, r * 0.72, r * 1.35, rgba(LEAF[1]), 7, 0.4)
 
 
+def _decor(m, fid, sel, known=None, seen=None) -> list:
+    """The ready-made models on a floor, for the view to place: {"id",
+    "key", "x", "z", "yaw", "scale" (feet to squares), "sel", "dim" (out
+    of sight of the eyes looking)}."""
+    out = []
+    for pr in m.get("props", []):
+        if pr.get("floor") != fid or not M.is_model(pr):
+            continue
+        if known is not None and (math.floor(pr["x"]), math.floor(pr["y"])) not in known:
+            continue
+        out.append({"id": pr["id"], "key": dm_decor.mesh_id(pr["model"], pr.get("tint")), "x": pr["x"], "z": pr["y"],
+                    "yaw": -pr.get("angle", 0), "scale": pr.get("scale", 1.0) * FT,
+                    "sel": ("prop", pr["id"]) in sel,
+                    "dim": seen is not None and known is None
+                    and (math.floor(pr["x"]), math.floor(pr["y"])) not in seen})
+    return out
+
+
 def _props(solid, glass, m, fid, known=None):
     for pr in m.get("props", []):
         if pr.get("floor") != fid or (known is not None and (math.floor(pr["x"]), math.floor(pr["y"])) not in known):
             continue
         shape = M.prop_shape(pr)
+        if shape == "model":
+            continue                    # (the view places those: see _decor)
         h = pr.get("h", 5) * FT
         col = rgba(pr.get("colour") or M.PROP_COLOURS[0])
         see = rgba(pr.get("colour") or M.PROP_COLOURS[0], 0.3)
@@ -428,13 +513,69 @@ def _tiles(glass, cells, colour, alpha, y=0.03):
 
 # ── the whole floor ─────────────────────────────────────────────────────────
 
+# a light's colour by what it is: flames warm, magic white, fungus green
+FLAME = "#ffb066"
+LIGHT_COLOURS = {"Glowing fungus": "#8ce99a", "Dancing Lights": "#ffe8a3", "Light (cantrip)": "#f1f3ff",
+                 "Continual Flame": "#fff4e0", "Daylight (spell)": "#f8f9ff", "Candle": "#ffc078"}
+MAX_GLOWS = 12          # Quick 3D lights a model with 15 at most; two are the sun and its fill
+# (sun brightness, sun colour, ambient (r, g, b), fill brightness)
+MOODS = {"bright": (0.85, "#ffffff", (0.28, 0.29, 0.33), 0.3),
+         "dim": (0.38, "#c5cdf0", (0.15, 0.16, 0.21), 0.12),
+         "dark": (0.15, "#8fa3d6", (0.08, 0.09, 0.12), 0.05),          # the DM: dark, still seen
+         "dark_dv": (0.24, "#9aa6d8", (0.12, 0.13, 0.18), 0.08),       # seen in darkvision: grey and cool
+         "dark_eyes": (0.0, "#000000", (0.012, 0.012, 0.016), 0.0)}    # nobody can see in it
+
+
+def mood(ambient, darkvision=None) -> dict:
+    """How the floor's own light ("bright", "dim", "dark") is shown: the
+    DM (darkvision None) still sees a dark floor, dimly; eyes that see in
+    the dark see it cool and dim, others see only what's lit."""
+    key = ambient if ambient in ("bright", "dim") else (
+        "dark" if darkvision is None else "dark_dv" if darkvision > 0 else "dark_eyes")
+    sun, colour, amb, fill = MOODS[key]
+    # a torch hardly shows in daylight; at night it's all there is
+    glow = {"bright": 0.45, "dim": 0.9}.get(ambient, 1.25)
+    return {"light": ambient, "sun": sun, "sun_colour": colour, "ambient": amb, "fill": fill, "glow": glow}
+
+
+def glows(m, fid) -> list:
+    """The light the sources on a floor give: those put down and those
+    carried, the biggest first (only MAX_GLOWS are lit)."""
+    from dnd_app.core import dm_vision as V
+    out = []
+    for lt in m.get("lights", []):
+        if lt.get("floor") == fid and not lt.get("dark") and V.lit(lt):
+            out.append((lt["x"], lt["y"], 1.0, lt.get("name", ""), lt.get("bright", 20), lt.get("dim", 20)))
+    for p in m["pieces"]:
+        if p.get("floor") == fid and p.get("light") and V.lit(p):
+            pre = V.light_preset(p["light"])
+            if pre:
+                cx, cy = M.piece_centre(p)
+                out.append((cx, cy, 0.9, pre[0], pre[1], pre[2]))
+    for pr in m.get("props", []):
+        if pr.get("floor") == fid and pr.get("light") and V.lit(pr):
+            pre = V.light_preset(pr["light"])
+            if pre:
+                out.append((pr["x"], pr["y"], 0.6, pre[0], pre[1], pre[2]))
+    res = []
+    for x, z, y, name, bright, dim in out:
+        reach = (bright + dim) * FT
+        if reach <= 0:
+            continue
+        res.append({"x": x, "y": y, "z": z, "colour": LIGHT_COLOURS.get(name, FLAME),
+                    "bright": max(bright * FT, reach * 0.35), "reach": reach})
+    res.sort(key=lambda g: -g["reach"])
+    return res[:MAX_GLOWS]
+
+
 def build(m, fid, *, area_cells=None, seen=None, known=None, shown=None, low_walls=False, dm=True,
-          sel=frozenset(), turn=None, record=None, entry=None, stats=None, darkness=None):
+          sel=frozenset(), turn=None, record=None, entry=None, stats=None, darkness=None, darkvision=None):
     """The floor in 3D. area_cells(a) gives a spell area's squares; seen /
     known what's lit and seen (see the top); shown the pieces the players
     may see (None: all); record(pc) -> (hp record, max, name), entry(id),
     stats(key) as the 2D map has them; darkness {(x, y): "magic" |
-    "plain"}."""
+    "plain"}; darkvision the most the eyes looking have, in ft (None: the
+    DM's own view, which sees a dark floor dimly)."""
     solid, glass = Mesh(), Mesh()
     wall_h = LOW_WALL if low_walls else STOREY
     base = floor_y(m, fid)
@@ -484,7 +625,7 @@ def build(m, fid, *, area_cells=None, seen=None, known=None, shown=None, low_wal
     for lt in m.get("lights", []):
         if known is not None and (math.floor(lt["x"]), math.floor(lt["y"])) not in known:
             continue
-        if lt.get("floor") == fid and lt.get("dark") == "magic":
+        if lt.get("floor") == fid and lt.get("dark") == "magic" and lt.get("lit", True) is not False:
             r = lt.get("bright", 15) * FT
             _ellipsoid(glass, lt["x"], 0, lt["y"], r, r, r, (0.02, 0.02, 0.03, 0.7), 8, 20, upper_only=True)
 
@@ -516,7 +657,8 @@ def build(m, fid, *, area_cells=None, seen=None, known=None, shown=None, low_wal
     # (a twinkle shows even in the fog: that's what it's for)
     twinkles = [{"x": tw["x"], "y": 0.8, "z": tw["y"], "colour": tw.get("colour") or M.TWINKLE_COLOURS[0]}
                 for tw in m.get("twinkles", []) if tw.get("floor") == fid]
-    lights = [{"x": lt["x"], "y": 1.2, "z": lt["y"], "colour": "#ffd43b"}
+    lights = [{"x": lt["x"], "y": 1.0, "z": lt["y"],
+               "colour": LIGHT_COLOURS.get(lt.get("name", ""), FLAME) if lt.get("lit", True) is not False else "#2a2a2a"}
               for lt in m.get("lights", []) if dm and lt.get("floor") == fid and not lt.get("dark")]
     img = next((f.get("image") for f in m["floors"] if f["id"] == fid), None)
     centre, extent = (m["w"] / 2, 0.0, m["h"] / 2), max(m["w"], m["h"])
@@ -533,7 +675,10 @@ def build(m, fid, *, area_cells=None, seen=None, known=None, shown=None, low_wal
     # the table under it: just below the ground's slab, or the bottom of its deepest pit
     low = min([PIT if t == "pit" else DIP.get(t, 0.0) for t in m["cells"].get(fid, {}).values()] + [0.0])
     ground_y = min(-0.3, low) - 0.01
+    from dnd_app.core import dm_vision as V
     return {"solid": solid.v, "glass": glass.v, "pieces": pieces, "twinkles": twinkles, "lights": lights,
+            "glows": glows(m, fid), "mood": mood(V.floor_light(m, fid), darkvision),
+            "decor": _decor(m, fid, sel, known, seen),
             "picture": img, "centre": centre, "extent": extent, "ground_y": ground_y}
 
 

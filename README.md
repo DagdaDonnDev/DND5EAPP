@@ -415,3 +415,18 @@ D&D 5e content is used under the Open Gaming License (OGL) and/or with permissio
 **Class emblems** (the pictures for characters without one of their own): icons made by Lorc and Delapouite, from [game-icons.net](https://game-icons.net), under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
 
 **Chess pieces** (the monsters on the DM screen's 3D map): "Low Poly Chess Set" by hanoldaa, from [Sketchfab](https://sketchfab.com/3d-models/low-poly-chess-set-0f440e2b01ca42f8b3fdee8178c51f20), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+**Scenery** (the trees, rocks, cliffs, camp things, fences and docks on the DM screen's map): low-poly models by [SimplePolygon](https://sketchfab.com/SimplePolygon), from Sketchfab, used as made:
+- "[FREE] Simple Lowpoly Trees 3D Models", [Sketchfab](https://sketchfab.com/3d-models/free-simple-lowpoly-trees-3d-models-852b73cc6827491681ac56431e790746), under [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/)
+- "[FREE] Lowpoly Pine Trees 3D Models", [Sketchfab](https://sketchfab.com/3d-models/free-lowpoly-pine-trees-3d-models-bdbe5054e3614e878a93423c8c1ea67a), under [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/)
+- "[FREE] Lowpoly Volcanic Rocks [Asset Pack]", [Sketchfab](https://sketchfab.com/3d-models/free-lowpoly-volcanic-rocks-asset-pack-4fe6a72f8afa4bafbd03cf384add10f0), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- "[Free] Basalt Rocks", [Sketchfab](https://sketchfab.com/3d-models/free-basalt-rocks-0be6a04359244394bf20961294c74bc7), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- "[Free] Layered Cliffs", [Sketchfab](https://sketchfab.com/3d-models/free-layered-cliffs-eda6c468f54b421ca300db6fd717c66c), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- "[Free] Modular Cliffs V2", [Sketchfab](https://sketchfab.com/3d-models/free-modular-cliffs-v2-77ca829f11c7487989590fb8751521fc), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- "[FREE] Lowpoly Campfires 3D Models", [Sketchfab](https://sketchfab.com/3d-models/free-lowpoly-campfires-3d-models-c8f23780ad914b95ba6f98a221e415fc), under [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/)
+- "[FREE] Cartoon Wooden Barrels", [Sketchfab](https://sketchfab.com/3d-models/free-cartoon-wooden-barrels-08ffde1bc8ec41ab82d86831cd3b4a39), under [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/)
+- "[FREE] Lowpoly Minerals 3D Models", [Sketchfab](https://sketchfab.com/3d-models/free-lowpoly-minerals-3d-models-d8e89e5f151342a4a41a6d9b28d61109), under [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/)
+- "[FREE] Lowpoly Elemental Rune Stones", [Sketchfab](https://sketchfab.com/3d-models/free-lowpoly-elemental-rune-stones-29d0100e6dd14042ad87dc333588db0a), under [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/)
+- "[Free] Cozy Fences", [Sketchfab](https://sketchfab.com/3d-models/free-cozy-fences-cfafba1e761d44448b3d37d04a30b018), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- "[FREE] Wooden Docks V1 [Asset pack]", [Sketchfab](https://sketchfab.com/3d-models/free-wooden-docks-v1-asset-pack-e373148bc700410b98f864fe7f51393b), under [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/)
+- "[FREE] Stylized Modular Graveyard Fences V1", [Sketchfab](https://sketchfab.com/3d-models/free-stylized-modular-graveyard-fences-v1-a506f91d086b4c66a1220c8aac7516b5), under [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/)

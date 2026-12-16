@@ -165,20 +165,36 @@ class DmScreen(QWidget):
         self._sub = _h("", TEXT2, FS_SMALL, wrap=False)
         bl.addWidget(self._sub, 0, Qt.AlignBottom)
         bl.addStretch(1)
+        self._bar_slot = QHBoxLayout(); self._bar_slot.setSpacing(0)     # the map's switch, on the Map tab
+        bl.addLayout(self._bar_slot)
         reload_btn = _btn("Reload party", TEAL, variant="chip", height=40, min_height0=True, font_size=FS_BODY)
         reload_btn.setObjectName("dmReload")
         _icons.set_button_icon(reload_btn, "refresh", 18)
         reload_btn.setToolTip("Read the party's character files again (after a level-up you've saved here)")
         reload_btn.clicked.connect(self.reload_party)
         bl.addWidget(reload_btn)
-        imp = _btn("Import character…", GOLD, variant="cta", height=40, min_height0=True, font_size=FS_BODY,
+        imp = _btn("Import  ▾", GOLD, variant="cta", height=40, min_height0=True, font_size=FS_BODY,
                    text_color=GOLD2, hover_text=on_fill(GOLD))
         imp.setObjectName("dmImport")
         _icons.set_button_icon(imp, "file", 18)
-        imp.setToolTip("Add a player's exported character to this campaign. A newer file of a character "
-                       "already here (a level-up) replaces the old one; damage and conditions you're "
-                       "tracking are kept.  (Ctrl+I)")
-        imp.clicked.connect(self._import)
+        imp.setToolTip("Bring in a map or a player's character")
+        imp.setAccessibleName("Import, a menu")
+
+        def import_menu():
+            from PySide6.QtWidgets import QMenu
+            menu = QMenu(self)
+            for icon, text, tip, fn in (
+                    ("map", "Map (full)…", "A map saved from a DM screen: floors, walls, scenery, lights",
+                     lambda: self._import_map(False)),
+                    ("picture", "Map (2D)…", "A battle map picture: a new map with it underneath, to line "
+                                            "up and trace", lambda: self._import_map(True)),
+                    ("pawn", "Character…  (Ctrl+I)", "A player's exported character. A newer file of one "
+                                                    "already here (a level-up) replaces it; damage and "
+                                                    "conditions are kept", self._import)):
+                a = menu.addAction(_icons.icon(icon, 16), text); a.setToolTip(tip); a.triggered.connect(fn)
+            menu.setToolTipsVisible(True)
+            menu.exec(imp.mapToGlobal(imp.rect().bottomLeft()))
+        imp.clicked.connect(import_menu)
         bl.addWidget(imp)
         root.addWidget(bar)
         # the pages as tabs, the way the character sheet has them
@@ -257,6 +273,9 @@ class DmScreen(QWidget):
             from dnd_app.ui_desktop.dm_map import MapPage
             self._map_page = MapPage(self)
             self._map_holder.layout().addWidget(self._map_page)
+            self._bar_slot.addWidget(self._map_page.map_switch)
+        if self._map_page is not None:
+            self._map_page.map_switch.setVisible(i == 1)
 
     def _save(self):
         try:
@@ -350,7 +369,7 @@ class DmScreen(QWidget):
             el = QVBoxLayout(empty); el.setContentsMargins(24, 30, 24, 30); el.setSpacing(8)
             el.addWidget(_h("No characters in this campaign yet", TEXT, FS_LABEL, True, Qt.AlignCenter))
             el.addWidget(_h("Ask each player to export their character (File, Export) and send you the "
-                            ".json file, then Import character…", TEXT2, FS_SMALL, align=Qt.AlignCenter))
+                            ".json file, then Import, Character…", TEXT2, FS_SMALL, align=Qt.AlignCenter))
             self._cards.addWidget(empty, 0, 0, 1, 2)
             self._cards.setRowStretch(1, 1)
             return
@@ -456,6 +475,28 @@ class DmScreen(QWidget):
         edit.setStyleSheet(f"QLineEdit{{{d.field_style()}font-size:{FS_HEAD}px;font-weight:800;}}")
         d.extra.addWidget(edit)
         picked = {"how": None}
+        sets = None
+        if isinstance(who, dict) and who.get("kind") != "pc":
+            # a monster: its hit points now and at most can be set outright
+            from PySide6.QtWidgets import QSpinBox
+            row = QHBoxLayout(); row.setSpacing(8)
+            sets = {}
+            for key, label, lo, val in (("now", "Now", 0, rec["hp"]), ("most", "Most", 1, mx)):
+                sb = QSpinBox(); sb.setRange(lo, 9999); sb.setValue(int(val)); sb.setObjectName(f"dmHp_{key}")
+                sb.setAccessibleName(f"Hit points {label.lower()}")
+                sb.setStyleSheet(f"QSpinBox{{min-height:32px;max-height:32px;font-size:{FS_BODY}px;}}")
+                col = QVBoxLayout(); col.setSpacing(2)
+                col.addWidget(_h(label, TEXT2, FS_SMALL, wrap=False)); col.addWidget(sb)
+                row.addLayout(col, 1)
+                sets[key] = sb
+            put = _btn("Set", TEAL, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
+            put.setToolTip("Set its hit points to Now, and its maximum to Most")
+            put.clicked.connect(lambda: go("set"))
+            col = QVBoxLayout(); col.setSpacing(2); col.addStretch(1); col.addWidget(put)
+            row.addLayout(col)
+            d.extra.addLayout(row)
+            d.extra.addWidget(_h("Change Now or Most and press Set; or type an amount above to damage or heal.",
+                                 TEXT2, FS_SMALL))
 
         def go(how):
             picked["how"] = how; d.accept()
@@ -466,7 +507,13 @@ class DmScreen(QWidget):
         dmg.setDefault(True)
         edit.returnPressed.connect(lambda: go("damage"))
         edit.setFocus()
-        if d.run() != QDialog.Accepted or not edit.text().strip():
+        if d.run() != QDialog.Accepted:
+            return
+        if picked["how"] == "set" and sets:
+            dm.set_hp(rec, sets["now"].value(), sets["most"].value())
+            self._save(); self.refresh()
+            return
+        if not edit.text().strip():
             return
         n = int(edit.text())
         if picked["how"] == "damage":
@@ -523,6 +570,12 @@ class DmScreen(QWidget):
         self._save(); self.refresh()
 
     # ── importing ─────────────────────────────────────────────────────────
+    def _import_map(self, picture):
+        """Import, Map: onto the Map tab, as a new map."""
+        self._show_page(1)
+        page = self._map_page
+        (page.import_picture_map if picture else page.import_map)()
+
     def _import(self):
         from dnd_app.ui_desktop.popups import Tell
         paths, _f = QFileDialog.getOpenFileNames(self, "Import characters", os.path.expanduser("~"),
