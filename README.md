@@ -235,6 +235,7 @@ To bring in a paper character, use **Import PDF Sheet** on the start screen with
 - **Dress:** ground looks and hazards (F), shapes (K), trees and scenery (G), and lights or darkness (L) whose rings stop at walls, each with an on/off switch.
 - **Play:** drag the party (checkers) and monsters (chess pieces) on from the turn order. Ctrl+click or drag a box to select several; Ctrl+C, Ctrl+V, Ctrl+D. Select a piece for its hit points, conditions and size; pieces go up and down stairs.
 - **Spell areas** (A): click where it starts and drag to aim, in 5-degree steps. **Saves and damage** lists every creature caught: roll its save or type the player's, against your DC, and deal the damage, halved on a save, with resistances and immunities counted.
+- **Click a creature** for a card beside it: hit points, bloodied or down, conditions, concentration, timers, what it's spent. On stairs, the card has a button up or down them (or Page Up / Page Down).
 - **Wall of Fire** drags from point to point, up to 60 ft, a foot thick and one square deep. It follows the grid lines (unless you turn **Follow the grid** off) and stops at the first wall in its way (unless **Through walls** is on). Its hot side's 10 ft is shaded, and a creature ending its turn there or inside it gets a 5d8 fire reminder in the initiative. It can be a ring up to 20 ft across instead, hot inside or out.
 - **Hints:** marks (M) paint squares for you or the players too; twinkles (N) put a glint on the players' map.
 - **View:** Day, Dusk or Night; the map through one creature's eyes; 2D or 3D (Ctrl+3), the 3D lit by every light with walls casting shadows.
@@ -441,6 +442,7 @@ dnd_app/
   run_dnd_creator.py The desktop app's launcher (from source, and the Windows build's)
   main.py            The Android app's launcher (the build puts it in the APK)
 docs/                The reference lists the game data is checked against
+tests/               Tests for the rules code: `python -m pytest tests`
 packaging/
   setup_new_computer.bat   one click: what both builds need on a new computer
   requirements.txt   what the desktop app needs from pip

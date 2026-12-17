@@ -100,11 +100,12 @@ def _same_path(a: str, b: str) -> bool:
     return bool(a) and bool(b) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
-def _move_tree(src: str, dst: str, skip=()) -> int:
+def _move_tree(src: str, dst: str, skip=(), older=None) -> int:
     """Move a folder's files into another, folders and all, and remove what
     it leaves empty. A file already there that's the same is dropped; one
     that differs keeps the newer of the two in place, the other in an
-    "Older copies" folder beside it -- nothing is lost. How many were moved."""
+    "Older copies" folder beside it -- nothing is lost. How many were moved
+    (older: a list each file put in Older copies is added to)."""
     import filecmp
     import shutil
     n = 0
@@ -128,13 +129,15 @@ def _move_tree(src: str, dst: str, skip=()) -> int:
                 else:
                     keep_dir = os.path.normpath(os.path.join(dst, OLDER_COPIES, rel))
                     os.makedirs(keep_dir, exist_ok=True)
-                    older = os.path.join(keep_dir, f)
+                    kept = os.path.join(keep_dir, f)
                     if os.path.getmtime(a) > os.path.getmtime(b):
-                        shutil.move(b, older)               # (the one there is older: it moves aside)
+                        shutil.move(b, kept)                # (the one there is older: it moves aside)
                         shutil.move(a, b)
                         n += 1
                     else:
-                        shutil.move(a, older)
+                        shutil.move(a, kept)
+                    if older is not None:
+                        older.append(kept)
             except OSError:
                 continue                                    # (left where it was, to try again next time)
     for here, _dirs, _files in os.walk(src, topdown=False):
@@ -147,14 +150,15 @@ def _move_tree(src: str, dst: str, skip=()) -> int:
     return n
 
 
-def update_folders(old_dirs=None) -> int:
+def update_folders(old_dirs=None) -> dict:
     """The folders from before 8.0, moved to where they go now, whenever
     they're found: the characters (and their export folders) from
     Documents/MIMIC Characters into Documents/MIMIC/Characters (unless
     Settings picked another folder), and the DM screens from its DM
     Screens folder into Documents/MIMIC/Maps. The old folder goes once
     it's empty. A Settings folder that was the old one becomes the
-    default. How many files were moved."""
+    default. {"moved": how many files, "older": [files put in Older
+    copies], "characters": the folder, "maps": the folder}."""
     from .app_settings import get_custom_save_dir, set_custom_save_dir
     if old_dirs is None:
         old_dirs = [os.path.join(documents_dir(), OLD_SAVES_SUBDIR)]
@@ -162,15 +166,15 @@ def update_folders(old_dirs=None) -> int:
     if custom and any(_same_path(custom, o) for o in old_dirs):
         set_custom_save_dir("")
         custom = ""
-    n = 0
+    n, older = 0, []
     for old in old_dirs:
         if not os.path.isdir(old) or _same_path(old, get_save_dir()):
             continue
         dm_old = os.path.join(old, OLD_DM_SUBDIR)
         if os.path.isdir(dm_old):
-            n += _move_tree(dm_old, maps_dir())
+            n += _move_tree(dm_old, maps_dir(), older=older)
         if not custom and is_writable_dir(default_save_dir()):
-            n += _move_tree(old, default_save_dir(), skip=(OLD_DM_SUBDIR,))
+            n += _move_tree(old, default_save_dir(), skip=(OLD_DM_SUBDIR,), older=older)
         else:
             try:
                 os.rmdir(old)
@@ -180,8 +184,9 @@ def update_folders(old_dirs=None) -> int:
     if custom:
         dm_old = os.path.join(custom, OLD_DM_SUBDIR)
         if os.path.isdir(dm_old) and not _same_path(dm_old, maps_dir()):
-            n += _move_tree(dm_old, maps_dir())
-    return n
+            n += _move_tree(dm_old, maps_dir(), older=older)
+    return {"moved": n, "older": older, "characters": get_save_dir(), "maps": maps_dir() if n or older else "",
+            "left": [o for o in old_dirs if os.path.isdir(o)]}
 
 
 def copy_saved_characters(src_dir: str, dst_dir: str, move: bool = False) -> int:

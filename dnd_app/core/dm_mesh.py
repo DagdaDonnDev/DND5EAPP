@@ -679,6 +679,12 @@ def build(m, fid, *, area_cells=None, seen=None, known=None, shown=None, low_wal
     lights = [{"x": lt["x"], "y": 1.0, "z": lt["y"],
                "colour": LIGHT_COLOURS.get(lt.get("name", ""), FLAME) if lt.get("lit", True) is not False else "#2a2a2a"}
               for lt in m.get("lights", []) if dm and lt.get("floor") == fid and not lt.get("dark")]
+    for a in m.get("areas", []):           # a wall of fire: a glow at its middle
+        if (dm and a.get("floor") == fid and a.get("name") in M.WALL_SPELLS and a.get("shape") in M.WALL_SHAPES
+                and a.get("light") is not False):
+            pts = [(p[0] + p[2]) / 2 for p in M.wall_path(m, a)], [(p[1] + p[3]) / 2 for p in M.wall_path(m, a)]
+            if pts[0]:
+                lights.append({"x": sum(pts[0]) / len(pts[0]), "y": 1.0, "z": sum(pts[1]) / len(pts[1]), "colour": FLAME})
     img = next((f.get("image") for f in m["floors"] if f["id"] == fid), None)
     centre, extent = (m["w"] / 2, 0.0, m["h"] / 2), max(m["w"], m["h"])
     # the camera frames what's there: what the players have seen, or for the

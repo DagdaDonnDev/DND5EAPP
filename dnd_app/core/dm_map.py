@@ -811,6 +811,25 @@ def _along(piece, step=0.05):
         yield x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, nx, ny
 
 
+WALL_LIGHT = (10, 10)      # a wall of fire's own light (bright ft, dim ft beyond): it burns
+
+
+def wall_lights(m, fid) -> list:
+    """The light the walls of fire on a floor give, while lit (their "Gives
+    light" switch): [(x, y, bright ft, dim ft)], every square along each,
+    a little to either side (so it lights both sides; the wall blocks sight)."""
+    out = []
+    for a in m.get("areas", []):
+        if (a.get("floor") != fid or a.get("name") not in WALL_SPELLS or a.get("shape") not in WALL_SHAPES
+                or a.get("light") is False):
+            continue
+        for piece in wall_path(m, a):
+            for px, py, nx, ny in _along(piece, 1.0):
+                out.append((px + nx * 0.06, py + ny * 0.06) + WALL_LIGHT)
+                out.append((px - nx * 0.06, py - ny * 0.06) + WALL_LIGHT)
+    return out
+
+
 def wall_squares(m, a) -> set:
     """The squares a wall spell (a foot thick) stands in: one square deep
     all along it -- along a grid line, the squares on its hot side."""

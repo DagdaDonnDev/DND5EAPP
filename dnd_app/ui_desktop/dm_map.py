@@ -224,6 +224,15 @@ HINTS = {"calib": "Drag from one corner of a square on the picture to the opposi
          "picture": "Drag the picture to move it; the arrow keys nudge it (Shift for more). Esc to stop."}
 
 
+def _to_segment(px, py, seg):
+    """How far a point is from a line segment (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = seg
+    dx, dy = x1 - x0, y1 - y0
+    ln2 = dx * dx + dy * dy
+    t = 0.0 if ln2 == 0 else max(0.0, min(1.0, ((px - x0) * dx + (py - y0) * dy) / ln2))
+    return math.hypot(px - (x0 + t * dx), py - (y0 + t * dy))
+
+
 def _mix(a, b, t):
     ca, cb = QColor(a), QColor(b)
     return QColor(round(ca.red() + (cb.red() - ca.red()) * t), round(ca.green() + (cb.green() - ca.green()) * t),
@@ -348,6 +357,7 @@ class Board:
     def paint(self, p, view, ctx):
         m, fid = ctx["m"], ctx["fid"]
         s = view.scale
+        self._later = []          # (stairs' labels: placed with the pieces', so none hides another)
         p.setRenderHint(QPainter.Antialiasing)
         # the map's extent and its grid
         tl, br = view.to_s(0, 0), view.to_s(m["w"], m["h"])
@@ -410,10 +420,7 @@ class Board:
         for pc in m["pieces"]:
             if pc.get("floor") == fid and show(pc):
                 self._piece(p, view, ctx, pc, in_area.get(pc["id"]))
-        if ctx.get("labels", True):
-            for pc in m["pieces"]:
-                if pc.get("floor") == fid and show(pc):
-                    self._label(p, view, ctx, pc)
+        self._labels(p, view, ctx, [pc for pc in m["pieces"] if pc.get("floor") == fid and show(pc)])
         for tw in m.get("twinkles", []):
             if tw.get("floor") == fid:
                 self._twinkle(p, view, tw, ("twinkle", tw["id"]) in ctx["sel"], ctx.get("phase"))
@@ -986,11 +993,7 @@ class Board:
             txt = ("▲ " if up else "▼ ") + (name or ("Up" if st.get("kind") == "stairs" else "Slope up"))
             fm = QFontMetricsF(f)
             tw = fm.horizontalAdvance(txt) + 8
-            box = QRectF(c.x() - tw / 2, c.y() - fm.height() / 2 - 1, tw, fm.height() + 2)
-            p.save(); self.upright(p, view, c)
-            p.setPen(Qt.NoPen); p.setBrush(QColor(0, 0, 0, 150)); p.drawRoundedRect(box, 4, 4)
-            p.setPen(QColor("#ffffff")); p.drawText(box, Qt.AlignCenter, txt)
-            p.restore()
+            self._later.append((c, txt, f))
 
     def _area(self, p, view, m, a, chosen):
         s = view.scale
@@ -1105,24 +1108,84 @@ class Board:
             p.drawEllipse(r.adjusted(-s * 0.1, -s * 0.1, s * 0.1, s * 0.1))
         p.restore()
 
-    def _label(self, p, view, ctx, pc):
+    @staticmethod
+    def short_name(name):
+        """A name cut down to fit: "Goblin 6" -> "Gob 6", "Brannoc Redhelm" -> "Brannoc"."""
+        words = name.split()
+        if len(words) >= 2 and words[-1].isdigit():
+            return f"{words[0][:3]} {words[-1]}"
+        return words[0] if words else name
+
+    def _labels(self, p, view, ctx, pieces):
+        """The names under the pieces and the stairs' signs, each put where it
+        doesn't cover another or a piece: below, above, right or left; a
+        name that fits nowhere is shortened, then left off (unless picked)."""
         s = view.scale
-        chosen = ("piece", pc["id"]) in ctx["sel"]
-        if s < 24 and not chosen:
+        t = p.transform()
+        k = math.hypot(t.m11(), t.m12()) or 1.0          # (a thumbnail's painter is scaled)
+        circles = {}
+        for pc in pieces:
+            cx, cy = M.piece_centre(pc)
+            d = M.SIZE_DRAW.get(pc.get("size", "Medium"), 0.9) * s
+            sc = t.map(view.to_s(cx, cy))
+            circles[pc["id"]] = (view.to_s(cx, cy), sc, d, QRectF(sc.x() - d * k / 2, sc.y() - d * k / 2, d * k, d * k))
+        placed = []
+
+        def fits(rect, own=None):
+            return not any(rect.intersects(r) for r in placed) and \
+                not any(rect.intersects(cr[3].adjusted(2, 2, -2, -2)) for i, cr in circles.items() if i != own)
+
+        def draw(c, box, txt, alpha, radius):
+            p.save(); self.upright(p, view, c)
+            p.setPen(Qt.NoPen); p.setBrush(QColor(0, 0, 0, alpha)); p.drawRoundedRect(box, radius, radius)
+            p.setPen(QColor("#ffffff")); p.drawText(box, Qt.AlignCenter, txt)
+            p.restore()
+
+        def screen(c, box):
+            sc = t.map(c)
+            return QRectF(sc.x() + (box.x() - c.x()) * k, sc.y() + (box.y() - c.y()) * k, box.width() * k, box.height() * k)
+
+        for c, txt, f in self._later:                        # the stairs' signs
+            p.setFont(f); fm = QFontMetricsF(f)
+            tw, th = fm.horizontalAdvance(txt) + 8, fm.height() + 2
+            for dy in (0, -th - 2, th + 2):
+                box = QRectF(c.x() - tw / 2, c.y() - th / 2 + dy, tw, th)
+                if fits(screen(c, box)):
+                    break
+            else:
+                box = QRectF(c.x() - tw / 2, c.y() - th / 2, tw, th)
+            placed.append(screen(c, box)); draw(c, box, txt, 150, 4)
+        if not ctx.get("labels", True):
             return
-        _rec, _mx, name = ctx["record"](pc)
-        cx, cy = M.piece_centre(pc)
-        d = M.SIZE_DRAW.get(pc.get("size", "Medium"), 0.9) * s
-        c = view.to_s(cx, cy)
-        f = QFont(); f.setPixelSize(max(9, min(13, int(s * 0.27)))); f.setBold(True); p.setFont(f)
-        fm = QFontMetricsF(f)
-        txt = fm.elidedText(name, Qt.ElideRight, max(s * 2.2, d * 1.2))
-        tw = fm.horizontalAdvance(txt) + 8
-        box = QRectF(c.x() - tw / 2, c.y() + d / 2 + 1, tw, fm.height() + 1)
-        p.save(); self.upright(p, view, c)
-        p.setPen(Qt.NoPen); p.setBrush(QColor(0, 0, 0, 170)); p.drawRoundedRect(box, 3, 3)
-        p.setPen(QColor("#ffffff")); p.drawText(box, Qt.AlignCenter, txt)
-        p.restore()
+        turn = ctx.get("turn")
+        key = (lambda pc: (("piece", pc["id"]) not in ctx["sel"],
+                           not (turn and pc.get("pc" if turn[0] == "pc" else "entry") == turn[1])))
+        for pc in sorted(pieces, key=key):
+            chosen = ("piece", pc["id"]) in ctx["sel"]
+            if s < 24 and not chosen:
+                continue
+            name = ctx["record"](pc)[2]
+            c, _sc, d, _r = circles[pc["id"]]
+            f = QFont(); f.setPixelSize(max(9, min(13, int(s * 0.27)))); f.setBold(True); p.setFont(f)
+            fm = QFontMetricsF(f)
+            th = fm.height() + 1
+            spot = None
+            for txt in dict.fromkeys((fm.elidedText(name, Qt.ElideRight, max(s * 2.2, d * 1.2)), self.short_name(name))):
+                tw = fm.horizontalAdvance(txt) + 8
+                for bx, by in ((-tw / 2, d / 2 + 1), (-tw / 2, -d / 2 - 1 - th),
+                               (d / 2 + 2, -th / 2), (-d / 2 - 2 - tw, -th / 2)):
+                    box = QRectF(c.x() + bx, c.y() + by, tw, th)
+                    if fits(screen(c, box), pc["id"]):
+                        spot = (box, txt)
+                        break
+                if spot:
+                    break
+            if spot is None:
+                if not chosen:
+                    continue                                 # (crowded out: hover or pick it to see who)
+                txt = fm.elidedText(name, Qt.ElideRight, max(s * 2.2, d * 1.2)); tw = fm.horizontalAdvance(txt) + 8
+                spot = (QRectF(c.x() - tw / 2, c.y() + d / 2 + 1, tw, th), txt)
+            placed.append(screen(c, spot[0])); draw(c, spot[0], spot[1], 170, 3)
 
 
 # ── the canvas ──────────────────────────────────────────────────────────────
@@ -1264,6 +1327,7 @@ class MapCanvas(QWidget):
     def paintEvent(self, _e):
         p = QPainter(self)
         self.draw(p)
+        self.page.place_stairs_hud()
 
     def draw(self, p, still=False):
         """The map, onto p (the canvas, or a picture of the map: still)."""
@@ -1480,6 +1544,22 @@ class MapCanvas(QWidget):
         return M.new_stairs(self.page.fid(), x0, y0, x1 - x0, y1 - y0, d, self.page.stairs_kind(),
                             self.page.other_floor())
 
+    def _piece_tip(self, ux, uy, gpos):
+        """Hovering a creature: who it is and everything on it."""
+        from PySide6.QtWidgets import QToolTip
+        hit = self.hit(ux, uy)
+        if not hit or hit[0] != "piece":
+            if getattr(self, "_tip_for", None):
+                QToolTip.hideText(); self._tip_for = None
+            return
+        if getattr(self, "_tip_for", None) == hit[1]:
+            return
+        self._tip_for = hit[1]
+        pc = self.page.find("piece", hit[1])
+        name, facts = self.page.piece_facts(pc)
+        html = f"<b>{name}</b>" + "".join(f"<br><span style='color:{c}'>{t}</span>" for t, c in facts)
+        QToolTip.showText(gpos, html, self)
+
     def hit(self, ux, uy):
         """What's under a point on this floor: a piece, an area's handle, a
         stair, an edge."""
@@ -1493,6 +1573,13 @@ class MapCanvas(QWidget):
         for a in reversed(m["areas"]):
             if a.get("floor") == fid and math.hypot(ux - a["x"], uy - a["y"]) <= 0.45:
                 return ("area", a["id"])
+        for a in reversed(m["areas"]):
+            # a wall of fire is a foot thin: anywhere along it, or in its squares, picks it
+            if a.get("floor") == fid and a.get("name") in M.WALL_SPELLS and a.get("shape") in M.WALL_SHAPES:
+                board = self.board
+                if (math.floor(ux), math.floor(uy)) in board.area_cells(m, a) or any(
+                        _to_segment(ux, uy, q[:4]) <= 0.3 for q in board.wall_path(m, a)):
+                    return ("area", a["id"])
         for tw in reversed(m.get("twinkles", [])):
             if tw.get("floor") == fid and math.hypot(ux - tw["x"], uy - tw["y"]) <= 0.4:
                 return ("twinkle", tw["id"])
@@ -1648,6 +1735,8 @@ class MapCanvas(QWidget):
         pos = e.position()
         ux, uy = self.to_u(pos)
         self._hover = (ux, uy)
+        if e.buttons() == Qt.NoButton:
+            self._piece_tip(ux, uy, e.globalPosition().toPoint())
         if self._pan is not None:
             start, ox, oy, moved, btn = self._pan
             dpos = pos - start
@@ -1888,10 +1977,12 @@ class MapCanvas(QWidget):
                    Qt.Key_E: "erase"}
         if key in letters:
             page.pick_tool(letters[key]); return
-        if key == Qt.Key_PageUp:
-            page.step_floor(1); return
-        if key == Qt.Key_PageDown:
-            page.step_floor(-1); return
+        if key in (Qt.Key_PageUp, Qt.Key_PageDown):
+            # a creature picked, standing on stairs that go that way: it takes them; else the floors
+            way = page.stairs_way()
+            if way and (way[1] == "up") == (key == Qt.Key_PageUp):
+                page.take_stairs(way[0]["id"]); return
+            page.step_floor(1 if key == Qt.Key_PageUp else -1); return
         super().keyPressEvent(e)
 
     # ── dropping pieces and creatures ─────────────────────────────────────
@@ -2439,20 +2530,30 @@ class MapPage(QWidget):
             l.addStretch(1)
             return w
         link = self.players
-        eyes = QWidget(); el = QVBoxLayout(eyes); el.setContentsMargins(6, 2, 6, 0); el.setSpacing(2)
-        el.addWidget(_h("WHOSE EYES", TEXT3, FS_TINY, True, wrap=False))
+        # two boxes, one over the other, an icon beside each for what it is (headings over
+        # them don't fit a ribbon's height at larger text sizes)
+        eyes = QWidget(); eg = QGridLayout(eyes); eg.setContentsMargins(6, 4, 6, 0)
+        eg.setHorizontalSpacing(6); eg.setVerticalSpacing(6)
+
+        def tag(icon, tip):
+            t = QLabel(); t.setPixmap(_icons.pixmap(icon, 16, TEXT2)); t.setToolTip(tip)
+            return t
         self._rw["eyes"] = QComboBox(); self._rw["eyes"].setAccessibleName("Whose eyes the players see through")
-        self._rw["eyes"].setFixedWidth(200)
+        self._rw["eyes"].setFixedWidth(196)
+        self._rw["eyes"].setToolTip("Whose eyes the players see the map through")
         self._rw["eyes"].activated.connect(lambda _i: (setattr(link, "eyes", self._rw["eyes"].currentData()),
                                                        link.publish()))
-        el.addWidget(self._rw["eyes"])
-        el.addWidget(_h("TURN ORDER ON THEIR SCREEN", TEXT3, FS_TINY, True, wrap=False))
+        eg.addWidget(tag("eye", "Whose eyes the players see the map through"), 0, 0)
+        eg.addWidget(self._rw["eyes"], 0, 1)
         self._rw["order"] = QComboBox(); self._rw["order"].setAccessibleName("The turn order on their screen")
-        for text, k in (("Off", "off"), ("Names", "names"), ("Names, and bloodied", "bloodied")):
+        for text, k in (("Order: off", "off"), ("Order: names", "names"),
+                        ("Order: + bloodied", "bloodied")):
             self._rw["order"].addItem(text, k)
-        self._rw["order"].setFixedWidth(200)
+        self._rw["order"].setFixedWidth(196)
+        self._rw["order"].setToolTip("The turn order on the players' screen: off, names, or names and who's bloodied")
         self._rw["order"].activated.connect(lambda _i: self._turn_mode(self._rw["order"].currentData()))
-        el.addWidget(self._rw["order"]); el.addStretch(1)
+        eg.addWidget(tag("hourglass", "The turn order on the players' screen"), 1, 0)
+        eg.addWidget(self._rw["order"], 1, 1); eg.setRowStretch(2, 1)
         # the time of day on this floor, and whose eyes to see through
         from dnd_app.core import dm_vision as V
         tod = QWidget(); tl2 = QVBoxLayout(tod); tl2.setContentsMargins(6, 4, 6, 0); tl2.setSpacing(4)
@@ -2489,7 +2590,7 @@ class MapPage(QWidget):
                 ("low", "Low walls (3D)", "In 3D, walls cut down low so you see over them", self._toggle_low_walls))]),
             R.Group("Players see", extra=[checks(
                 ("fog", "Fog of war", "They see only what their characters have seen", self._set_fog_on),
-                ("live", "Live: every change at once", "Off: they see your changes when you Show players",
+                ("live", "Live updates", "On: they see every change at once. Off: they see your changes when you Show players",
                  lambda on: (setattr(link, "live", bool(on)), on and link.publish(), self.players_state()))),
                 checks(("follow", "Follow the turn", "Their view goes to whoever's turn it is",
                         lambda on: (setattr(link, "follow", bool(on)), on and link._follow())),
@@ -2547,7 +2648,9 @@ class MapPage(QWidget):
         for w in self._rw.values():
             if isinstance(w, QWidget) and not isinstance(w, QCheckBox):
                 w.setFixedHeight(28)
-                w.setStyleSheet(w.styleSheet() + "min-height:26px;max-height:28px;padding-top:0;padding-bottom:0;")
+                # (only the box itself: a bare rule would squash a drop-down's list to one line)
+                w.setStyleSheet(w.styleSheet() + f"{type(w).__name__}{{min-height:26px;max-height:28px;"
+                                                 "padding-top:0;padding-bottom:0;}")
         self._find.setStyleSheet("QLineEdit{min-height:28px;max-height:30px;padding-top:0;padding-bottom:0;}")
         rb.collapsed_changed.connect(lambda _on: self.place_huds())
         root.addWidget(rb)
@@ -3753,8 +3856,13 @@ class MapPage(QWidget):
             if p.get("floor") == fid and x0 <= cx <= x1 and y0 <= cy <= y1:
                 sel.add(("piece", p["id"]))
         for a in m["areas"]:
-            if a.get("floor") == fid and x0 <= a["x"] <= x1 and y0 <= a["y"] <= y1:
+            if a.get("floor") != fid:
+                continue
+            if x0 <= a["x"] <= x1 and y0 <= a["y"] <= y1:
                 sel.add(("area", a["id"]))
+            elif a.get("name") in M.WALL_SPELLS and any(x0 <= cx + .5 <= x1 and y0 <= cy + .5 <= y1
+                                                         for cx, cy in self.canvas.board.area_cells(m, a)):
+                sel.add(("area", a["id"]))          # (a wall of fire: any of its squares in the box)
         for s in m["stairs"]:
             if s.get("floor") == fid and x0 <= s["x"] + s["w"] / 2 <= x1 and y0 <= s["y"] + s["h"] / 2 <= y1:
                 sel.add(("stairs", s["id"]))
@@ -4122,6 +4230,105 @@ class MapPage(QWidget):
             fid, ids = next(iter(went.items()))
             self._fid = fid
             self.sel, self._region = {("piece", i) for i in ids}, None
+
+    def stairs_way(self):
+        """(the one piece picked, "up" | "down", the floor it leads to) when it stands on stairs, else None."""
+        ids = [i for k, i in self.sel if k == "piece"]
+        pc = self.find("piece", ids[0]) if len(ids) == 1 else None
+        if pc is None or pc.get("floor") != self.fid():
+            return None
+        way = M.stairs_for(self.map(), pc)
+        return (pc, way[2], way[1]) if way else None
+
+    def piece_facts(self, pc):
+        """What's true of a creature on the map, for its card and its tooltip:
+        [(text, colour)] -- hit points, bloodied or down, its conditions, what
+        it's concentrating on, the timers on it, its spent abilities, its light."""
+        from dnd_app.core import dm_combat as C
+        rec, mx, name = self.record(pc)
+        rec = rec or {}
+        out = []
+        hp, temp = rec.get("hp", mx), rec.get("temp", 0)
+        state = " · down" if hp <= 0 else (" · bloodied" if mx and hp <= mx / 2 else "")
+        out.append((f"{hp} / {mx} hit points" + (f" (+{temp} temporary)" if temp else "") + state,
+                    CRIM2 if hp <= 0 else (AMBER if state else TEXT)))
+        conds = rec.get("conds") or []
+        if conds:
+            out.append(("Conditions: " + ", ".join(conds), PURP2))
+        who = pc.get("pc") or pc.get("entry") or ""
+        held = [t for t in C.timers(self.screen.state) if t.get("by") == who]
+        if held:
+            out.append(("Concentrating on " + ", ".join(f"{t['name']} ({t['rounds']} rounds)" for t in held), TEAL2))
+        on = [t for t in C.timers(self.screen.state) if t.get("on") == who and t.get("by") != who]
+        for t in on:
+            by = self.screen._record(t["by"])[2] if t.get("by") else ""
+            out.append((f"{t['name']}: {t['rounds']} rounds" + (f", {by}'s" if by else "")
+                        + (f" · {t['note']}" if t.get("note") else ""), TEXT2))
+        e = self.entry(pc.get("entry")) if pc.get("entry") else None
+        spent = (e or {}).get("spent") or []
+        if spent:
+            out.append(("Spent: " + ", ".join(C.short_name(a) for a in spent) + " (recharges)", AMBER))
+        if pc.get("light"):
+            out.append((f"Carries: {pc['light']}", GOLD2))
+        return name, out
+
+    def place_stairs_hud(self):
+        """The card by the one creature picked: everything on it (hit points,
+        conditions, concentration, timers, what it's spent), and the stairs
+        when it stands on them."""
+        card = getattr(self, "_piece_card", None)
+        if card is None:
+            card = self._piece_card = QFrame(self.canvas)
+            card.setObjectName("dmPieceCard"); card.hide()
+            card.setFixedWidth(280)                 # (its lines wrap inside it)
+            card.setStyleSheet(f"QFrame#dmPieceCard{{background:{SURF2};border:1px solid {BORDER2};border-radius:10px;}}"
+                               f"QLabel{{border:none;background:transparent;}}")
+            lay = QVBoxLayout(card); lay.setContentsMargins(12, 8, 12, 10); lay.setSpacing(3)
+            card._key = None
+            b = self._hud_stairs = QPushButton()
+            b.setObjectName("dmStairsHud"); b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet(f"QPushButton#dmStairsHud{{background:{SURF};border:2px solid {GOLD};border-radius:14px;"
+                            f"color:{GOLD2};font-size:{FS_SMALL}px;font-weight:800;padding:0 12px;"
+                            f"min-height:28px;max-height:28px;}}"
+                            f"QPushButton#dmStairsHud:hover{{background:{GOLD};color:{on_fill(GOLD)};}}")
+            b.clicked.connect(lambda: self.stairs_way() and self.take_stairs(self.stairs_way()[0]["id"]))
+        ids = [i for k, i in self.sel if k == "piece"]
+        pc = self.find("piece", ids[0]) if len(ids) == 1 and not self.in_3d() else None
+        if pc is None or pc.get("floor") != self.fid() or self.screen._map_page is not self:
+            card.hide(); return
+        name, facts = self.piece_facts(pc)
+        way = self.stairs_way()
+        key = (pc["id"], name, tuple(facts), way and (way[1], way[2]))
+        if card._key != key:
+            card._key = key
+            lay = card.layout()
+            while lay.count():
+                it = lay.takeAt(0)
+                if it.widget() and it.widget() is not self._hud_stairs:
+                    it.widget().deleteLater()
+            head = _h(name, GOLD2, FS_BODY, True, wrap=False); lay.addWidget(head); head.show()
+            for text, colour in facts:
+                lab = _h(text, colour, FS_SMALL); lay.addWidget(lab); lab.show()
+            b = self._hud_stairs
+            if way:
+                _pc, up, dest = way
+                txt = f"{'▲  Up' if up == 'up' else '▼  Down'} to {M.floor_name(self.map(), dest)}"
+                b.setText(txt)
+                b.setToolTip(f"Take the stairs: to {M.floor_name(self.map(), dest)}  ({'Page Up' if up == 'up' else 'Page Down'})")
+                b.setAccessibleName(txt.replace("▲", "").replace("▼", "").strip())
+                lay.addSpacing(4); lay.addWidget(b, 0, Qt.AlignLeft); b.show()
+            else:
+                b.hide()
+            lay.activate(); card.setFixedHeight(lay.heightForWidth(280) if lay.hasHeightForWidth() else lay.sizeHint().height())
+        cx, cy = M.piece_centre(pc)
+        r = M.SIZE_DRAW.get(pc.get("size", "Medium"), 0.9) / 2
+        at = self.canvas.to_w(cx, cy)
+        x = int(at.x() + r * self.canvas.scale + 12)
+        if x + card.width() > self.canvas.width() - 8:
+            x = int(at.x() - r * self.canvas.scale - 12 - card.width())          # (no room: the other side)
+        y = int(at.y() - card.height() / 2)
+        card.move(max(8, x), max(8, min(y, self.canvas.height() - card.height() - 8)))
+        card.show(); card.raise_()
 
     def take_stairs(self, pid):
         pc = self.find("piece", pid)
@@ -4784,6 +4991,10 @@ class MapPage(QWidget):
         if bl is not None:
             self._swatches(bl, M.AREA_COLOURS, a.get("colour"), lambda c, a=a: self._set_area(a, "colour", c))
             if a.get("name") in M.WALL_SPELLS:
+                self._switch(bl, "Gives light", a.get("light") is not False,
+                             lambda on, a=a: self._set_area(a, "light", bool(on)),
+                             f"Bright light {M.WALL_LIGHT[0]} ft from the wall and dim light {M.WALL_LIGHT[1]} ft "
+                             "beyond: it lights the map at dusk and night, and what the players see")
                 self._switch(bl, "Through walls", bool(a.get("through")),
                              lambda on, a=a: self._set_area(a, "through", bool(on)),
                              "Off: it stops at the first wall, closed door or window in its way. On: it's put "
@@ -5297,7 +5508,7 @@ class MapPage(QWidget):
             if rec is None:
                 continue
             if picked["how"] == "damage":
-                dm.damage(rec, n // 2 if p["id"] in saved else n)
+                self.screen.hurt(rec, n // 2 if p["id"] in saved else n)
             else:
                 dm.heal(rec, n, mx)
         self.changed(everything=True)

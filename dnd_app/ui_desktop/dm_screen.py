@@ -787,12 +787,29 @@ class DmScreen(QWidget):
             return
         n = int(edit.text())
         if picked["how"] == "damage":
-            dm.damage(rec, n)
+            self.hurt(rec, n)
         elif picked["how"] == "heal":
             dm.heal(rec, n, mx)
         else:
             dm.set_temp(rec, n)
         self._save(); self.refresh()
+
+    def hurt(self, rec, amount):
+        """Damage dealt (temporary hit points first), and a reminder of the
+        Constitution save if it was concentrating on something."""
+        from dnd_app.core import dm_combat as C
+        before = rec.get("hp", 0) + rec.get("temp", 0)
+        dm.damage(rec, amount)
+        taken = before - rec.get("hp", 0) - rec.get("temp", 0)
+        if rec in self.state["init"]["order"]:
+            who, name = C.ident(rec), rec.get("name", "")
+        else:
+            who = next((k for k, r in self.state["party"].items() if r is rec), "")
+            name = self._record(who)[2] if who else ""
+        note = C.concentration_on_damage(self.state, who, name, taken, rec.get("hp", 0))
+        if note:
+            self.state["init"].setdefault("notices", [])
+            self.state["init"]["notices"] = (self.state["init"]["notices"] or []) + [note]
 
     # ── conditions ────────────────────────────────────────────────────────
     def _conds_popup(self, who):
@@ -942,8 +959,9 @@ class DmScreen(QWidget):
         self._next_btn.setText("Next turn" if init["round"] else "Start combat")
         cur = self._current_entry()
         notes = init.get("notices") or []
-        if cur is not None and notes:
-            self._notice.setText(f"<b style='color:{GOLD2}'>{self._record(cur)[2]}'s turn:</b> " + " · ".join(notes))
+        if notes:
+            head = f"<b style='color:{GOLD2}'>{self._record(cur)[2]}'s turn:</b> " if cur is not None else ""
+            self._notice.setText(head + " · ".join(notes))
             self._notice.show()
         else:
             self._notice.hide()

@@ -224,6 +224,33 @@ def sync_globals(module_globals: dict) -> None:
             module_globals[attr] = getattr(_t, attr)
 
 
+def _check_glyph(colour: str) -> str:
+    """A path to a tick image in `colour` for a ticked check box (so a
+    ticked box reads as ticked, not just filled). "" before a Qt application exists."""
+    import os, tempfile
+    from PySide6.QtGui import QGuiApplication
+    if QGuiApplication.instance() is None:
+        return ""
+    from PySide6.QtGui import QPixmap, QPainter, QPen, QColor, QPainterPath
+    from PySide6.QtCore import Qt
+    folder = os.path.join(tempfile.gettempdir(), "mimic_spin_glyphs")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"tick_{colour.lstrip('#')}.png")
+    if not os.path.exists(path):
+        pm = QPixmap(36, 36)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor(colour), 5)
+        pen.setCapStyle(Qt.RoundCap); pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        tick = QPainterPath(); tick.moveTo(8, 19); tick.lineTo(15, 26); tick.lineTo(28, 10)
+        p.drawPath(tick)
+        p.end()
+        pm.save(path)
+    return path.replace("\\", "/")
+
+
 def _spin_glyphs(colour: str) -> tuple[str, str]:
     """Paths to small "-" and "+" images in `colour` for the spin box
     buttons (QSS can only show an image there, not text), drawn once per
@@ -287,6 +314,8 @@ def build_qss(t=None):  # noqa: C901
     # spin boxes read "-  value  +" like Android's: the down button on the
     # left, up on the right, each showing a glyph in the text colour
     minus_img, plus_img = _spin_glyphs(tx)
+    tick_img = _check_glyph(on_fill(ind, b, tx))
+    tick_qss = f"QCheckBox::indicator:checked {{ image: url({tick_img}); }}\n" if tick_img else ""
     spin_glyph_qss = (
         f"QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url({minus_img}); width: 10px; height: 10px; }}\n"
         f"QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url({plus_img}); width: 10px; height: 10px; }}\n"
@@ -373,6 +402,7 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover,
 QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{ background: {ind}; }}
 QSpinBox::up-button:disabled, QSpinBox::down-button:disabled {{ background: {s2}; }}
 {spin_glyph_qss}
+{tick_qss}
 QComboBox {{ padding-right: 28px; }}
 QComboBox::drop-down {{ border: none; width: 26px; background: {bo2}; border-top-left-radius: 0px; border-top-right-radius: 5px; border-bottom-right-radius: 5px; border-bottom-left-radius: 0px; }}
 QComboBox::down-arrow {{ image: none; }}

@@ -1068,8 +1068,10 @@ class CharacterCreatorApp(QMainWindow):
         # Characters (or the folder picked in Settings), the DM screens in
         # Documents/MIMIC/Maps. The old folders are moved whenever they're found.
         from dnd_app.core.save_load import migrate_saves_once, update_folders, LEGACY_SAVE_DIR
-        update_folders()
+        moved = update_folders()
         migrate_saves_once(LEGACY_SAVE_DIR, "migrated_legacy_saves")
+        if moved["moved"] or moved["older"]:
+            QTimer.singleShot(600, lambda m=moved: self._tell_moved(m))
 
         self._start = StartMenu(self)
         self._start.new_char.connect(self._go_wizard)
@@ -1806,6 +1808,24 @@ class CharacterCreatorApp(QMainWindow):
         sheet = getattr(self, "_sheet", None)
         if sheet is not None and self._stack.currentWidget() is sheet:
             sheet._tabs.setCurrentWidget(sheet._creatures_tab_page)
+
+    def _tell_moved(self, moved):
+        """Once, after the folders from before 8.0 were moved: where things are now."""
+        import os
+        msg = (f"Your characters are now in\n{moved['characters']}")
+        if moved.get("maps"):
+            msg += f"\n\nand your DM screens' maps and notes in\n{moved['maps']}"
+        if moved.get("left"):
+            msg += ("\n\nSome files couldn't be moved (open in another program?) and are still in\n"
+                    + "\n".join(moved["left"]) + "\nMIMIC tries again the next time it starts.")
+        else:
+            msg += "\n\nThe old \"MIMIC Characters\" folder has been emptied and removed."
+        if moved["older"]:
+            n = len(moved["older"])
+            msg += (f"\n\n{n} file{'s were' if n != 1 else ' was'} in both places and different: the newer "
+                    f"is in use, the other kept in an \"Older copies\" folder in case you want it:\n"
+                    + "\n".join(sorted({os.path.dirname(f) for f in moved["older"]})))
+        Tell.information(self, "Your files have moved", msg)
 
     def _open_dm_screen(self, campaign: str):
         """A campaign's DM screen (ui_desktop/dm_screen.py): one window per

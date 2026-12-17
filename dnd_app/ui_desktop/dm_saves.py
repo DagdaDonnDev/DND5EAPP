@@ -34,7 +34,9 @@ def open_saves(page, area, pieces):
 
     def field(label, w):
         w.setFixedHeight(32)
-        w.setStyleSheet(w.styleSheet() + "min-height:30px;max-height:32px;padding-top:0;padding-bottom:0;")
+        # (only the box itself: a bare rule would squash a drop-down's list to one line)
+        w.setStyleSheet(w.styleSheet() + f"{type(w).__name__}{{min-height:30px;max-height:32px;"
+                                         "padding-top:0;padding-bottom:0;}")
         w.setMinimumWidth(110)
         col = QVBoxLayout(); col.setSpacing(4)
         col.addWidget(_h(label, TEXT3, FS_TINY, True, wrap=False)); col.addWidget(w)
@@ -154,7 +156,7 @@ def open_saves(page, area, pieces):
     dealt = False
     for r in rows:
         if r["on"].isChecked() and r["val"].text().strip() and r["rec"] is not None and r.get("taken"):
-            dm.damage(r["rec"], r["taken"])
+            screen.hurt(r["rec"], r["taken"])
             dealt = True
     page.changed(everything=True)
     return dealt

@@ -90,6 +90,20 @@ def lose_concentration(state, who) -> list:
     return gone
 
 
+def concentration_on_damage(state, who, name, amount, hp_after) -> str:
+    """Someone holding a spell by concentration took damage: the save it
+    calls for (Constitution, DC 10 or half the damage if higher), or the
+    spells ending if they're down. "" if they hold nothing."""
+    held = [t["name"] for t in timers(state) if who and t["by"] == who]
+    if not held or amount <= 0:
+        return ""
+    spells = ", ".join(held)
+    if hp_after <= 0:
+        lose_concentration(state, who)
+        return f"{name} is down: {spells} ends"
+    return f"{name} took {amount}: a Constitution save, DC {max(10, amount // 2)}, to keep {spells}"
+
+
 def start_of_turn(state, entry, rng=random) -> list:
     """Its turn starts: its spent abilities rolled for, its timers counted
     down, what's due said. [notice text]; kept in state['init']['notices']."""

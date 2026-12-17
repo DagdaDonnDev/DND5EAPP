@@ -25,11 +25,77 @@ def _has(words, *texts):
     return all(w in hay for w in words)
 
 
+RECENT_MAX = 6
+
+
+def do(screen, spec):
+    """Open what a result names: ("fight", entry id), ("note", id), ("map", id) or (book kind, name)."""
+    kind, key = spec
+    if kind == "fight":
+        e = next((e for e in screen.state["init"]["order"] if e["id"] == key or e.get("key") == key), None)
+        if e is not None:
+            screen.show_creature(e)
+    elif kind == "note":
+        screen.open_note(key)
+    elif kind == "map":
+        screen.open_map(key)
+    else:
+        screen.browse(kind, key)
+
+
+def remember(screen, group, icon, title, sub, spec):
+    """A result opened goes first in Recent (what an empty search shows)."""
+    rec = screen.state.setdefault("search_recent", [])
+    rec[:] = [r for r in rec if tuple(r["spec"]) != tuple(spec)]
+    rec.insert(0, {"group": group, "icon": icon, "title": title, "sub": sub, "spec": list(spec)})
+    del rec[RECENT_MAX:]
+
+
+def _still_there(screen, spec):
+    kind, key = spec
+    st = screen.state
+    if kind == "fight":
+        return any(e["id"] == key or e.get("key") == key for e in st["init"]["order"])
+    if kind == "note":
+        return N.note(st, key) is not None
+    if kind == "map":
+        return any(m["id"] == key for m in st.get("maps", []))
+    return True
+
+
+def starting(screen) -> list:
+    """Before anything's typed: what was opened lately, whose turn it is and
+    who's next, and the notes changed last."""
+    st = screen.state
+    out = []
+    recent = [(r["title"], f"{r['group'].capitalize()} · {r['sub']}" if r.get("sub") else r["group"].capitalize(),
+               tuple(r["spec"]), r["group"], r.get("icon", "search"))
+              for r in st.get("search_recent", []) if _still_there(screen, tuple(r["spec"]))]
+    if recent:
+        out.append(("RECENT", "hourglass", recent))
+    order = st["init"]["order"]
+    if order:
+        start = st["init"]["turn"] if st["init"]["round"] else 0
+        fight = []
+        for i in range(min(len(order), PER_GROUP + 2)):
+            e = order[(start + i) % len(order)]
+            rec, mx, name = screen._record(e)
+            tag = "Their turn" if st["init"]["round"] and i == 0 else ("Next" if st["init"]["round"] and i == 1 else "")
+            sub = " · ".join(x for x in (tag, f"{rec.get('hp', mx)} / {mx}") if x)
+            fight.append((name, sub, ("fight", e["id"])))
+        out.append(("IN THIS FIGHT", "combat", fight))
+    notes = sorted(N.notebook(st)["notes"], key=lambda n: -n.get("changed", 0))[:3]
+    if notes:
+        out.append(("NOTES CHANGED LAST", "notes",
+                     [(n["title"], " ".join((n.get("body") or "").split())[:80], ("note", n["id"])) for n in notes]))
+    return out
+
+
 def results(screen, text) -> list:
-    """[(group, icon, [(title, sub, action)])] for some words."""
+    """[(group, icon, [(title, sub, spec)])] for some words (spec: see do())."""
     words = _words(text)
     if not words:
-        return []
+        return starting(screen)
     out = []
     st = screen.state
     fight = []
@@ -37,11 +103,11 @@ def results(screen, text) -> list:
         rec, mx, name = screen._record(e)
         if _has(words, name, e.get("creature")):
             sub = f"{rec.get('hp', mx)} / {mx}" + (f" · initiative {e['init']}" if e.get("init") is not None else "")
-            fight.append((name, sub, lambda e=e: screen.show_creature(e)))
+            fight.append((name, sub, ("fight", e["id"])))
     if fight:
         out.append(("IN THIS FIGHT", "combat", fight[:PER_GROUP]))
-    notes = [(n["title"], " ".join((n.get("body") or "").split())[:80], lambda n=n: screen.open_note(n["id"]))
-             for n in N.search(st, text)]
+    notes = [(n["title"], " ".join((n.get("body") or "").split())[:80], ("note", n["id"]))
+             for n in sorted(N.search(st, text), key=lambda n: not _has(words, n["title"]))]   # (a name first)
     if notes:
         out.append(("NOTES", "notes", notes[:PER_GROUP]))
     maps = []
@@ -49,7 +115,7 @@ def results(screen, text) -> list:
         on = [p for p in m.get("pieces", []) if _has(words, screen._record(_entry(screen, p))[2])] if m.get("pieces") else []
         if _has(words, m["name"], m.get("category")) or on:
             sub = f"{len(on)} of them on it" if on and not _has(words, m["name"]) else f"{m['w'] * 5} × {m['h'] * 5} ft"
-            maps.append((m["name"], sub, lambda i=m["id"]: screen.open_map(i)))
+            maps.append((m["name"], sub, ("map", m["id"])))
     if maps:
         out.append(("MAPS", "map", maps[:PER_GROUP]))
     books = []
@@ -57,8 +123,7 @@ def results(screen, text) -> list:
         hits = sorted((r for r in B.rows(kind, st) if _has(words, r["name"])), key=lambda r: _rank(r["name"], words[0]))
         if hits:
             books.append((_rank(hits[0]["name"], words[0])[:3], group, icon,
-                          [(r["name"], _sub(kind, r), lambda k=kind, n=r["name"]: screen.browse(k, n))
-                           for r in hits[:PER_GROUP]]))
+                          [(r["name"], _sub(kind, r), (kind, r["name"])) for r in hits[:PER_GROUP]]))
     # the book with the closest name first: "fireball" opens on Spells
     books.sort(key=lambda b: b[0])
     return out + [b[1:] for b in books]
@@ -101,6 +166,7 @@ class SearchPalette(QDialog):
         lay = QVBoxLayout(card); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0)
         self.find = QLineEdit(); self.find.setObjectName("dmSearchText")
         self.find.setPlaceholderText("Search the fight, your notes and maps, and the books")
+        # (empty, it shows what you opened lately and whose turn it is)
         self.find.addAction(_icons.icon("search", 18, GOLD2), QLineEdit.LeadingPosition)
         self.find.setStyleSheet(f"QLineEdit{{background:transparent;border:none;border-bottom:1px solid {BORDER};"
                                 f"border-radius:0;color:{TEXT};font-size:{FS_HEAD}px;padding:14px 10px;min-height:30px;}}")
@@ -157,9 +223,14 @@ class SearchPalette(QDialog):
             txt = QLabel(group); txt.setStyleSheet(f"color:{TEXT2};font-size:{FS_TINY}px;font-weight:800;")
             hl.addWidget(txt); hl.addStretch(1)
             head.setSizeHint(lab.sizeHint()); self.list.addItem(head); self.list.setItemWidget(head, lab)
-            for title, sub, act in rows:
+            for row in rows:
+                title, sub, spec = row[:3]
+                # (a Recent row keeps the group it came from)
+                g, ic = (row[3], row[4]) if len(row) > 3 else (group, icon)
                 it = QListWidgetItem(); key = f"{group}:{title}:{self.list.count()}"
-                it.setData(Qt.UserRole, key); self._actions[key] = act
+                it.setData(Qt.UserRole, key)
+                self._actions[key] = (spec, g, ic, title, row[1] if len(row) <= 3 else
+                                      (sub.split(" · ", 1)[1] if " · " in sub else ""))
                 lab = QLabel(f"<b style='font-size:{FS_BODY}px'>{title}</b>&nbsp;&nbsp;"
                              f"<span style='color:{TEXT2};font-size:{FS_SMALL}px'>{sub}</span>")
                 lab.setTextFormat(Qt.RichText); lab.setStyleSheet("padding:8px 16px;")
@@ -174,8 +245,10 @@ class SearchPalette(QDialog):
         key = it.data(Qt.UserRole) if it is not None else None
         act = self._actions.get(key) if key else None
         if act is not None:
+            spec, g, ic, title, sub = act
+            remember(self.screen, g, ic, title, sub, spec)
             self.accept()
-            QTimer.singleShot(0, act)
+            QTimer.singleShot(0, lambda: do(self.screen, spec))
 
 
 def open_search(screen):

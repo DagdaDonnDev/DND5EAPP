@@ -45,7 +45,8 @@ def _choice(values, current, on_pick, name):
 def _row_height(w):
     """A box a row's height (32), not a form's."""
     w.setFixedHeight(32)
-    w.setStyleSheet(w.styleSheet() + "min-height:30px;max-height:32px;padding-top:0;padding-bottom:0;")
+    # (only the box itself: a bare rule would squash a drop-down's list to one line)
+    w.setStyleSheet(w.styleSheet() + f"{type(w).__name__}{{min-height:30px;max-height:32px;padding-top:0;padding-bottom:0;}}")
     return w
 
 

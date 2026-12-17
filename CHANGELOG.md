@@ -83,7 +83,20 @@ it. It's a game master's tool: the character sheet works as it did.
     10 ft beyond it is shaded and the creatures there are listed, and
     when one ends its turn there or inside the wall, the initiative says
     5d8 fire. It can be a ring instead, up to 20 ft across, hot inside
-    or out. Nobody sees through it.
+    or out. Nobody sees through it, and it gives light (bright 10 ft, dim
+    10 ft more; **Gives light** turns it off). Click anywhere along it to
+    pick it.
+  - **A creature's card:** click one on the map and a card beside it
+    shows its hit points (bloodied or down), its conditions, what it's
+    concentrating on, the timers on it, what it's spent and the light it
+    carries; hovering it shows the same. On stairs, the card has a button
+    up or down them (Page Up or Page Down does it too).
+  - **Names on the map** no longer cover each other or the stairs' signs:
+    each goes below, above or beside its piece, shortened ("Gob 6") where
+    it's crowded.
+- **Concentration:** when something holding a spell takes damage, the
+  initiative reminds you of its Constitution save (DC 10, or half the
+  damage if that's more); at 0 hit points the spell ends.
   - **Hints:** marks paint squares for you alone or for the players too;
     twinkles put a glint on the players' map to show where to look.
   - **View:** the time of day (Day, Dusk or Night), line of sight and
@@ -114,7 +127,9 @@ it. It's a game master's tool: the character sheet works as it did.
   carrying, coins, dice and encounter difficulty.
 - **Search** (Ctrl+K, or **Search…** in the top bar): who's in the
   fight, your notes and maps first, then every book. The arrow keys and
-  Enter, or a click, take you there.
+  Enter, or a click, take you there. Before you type, it shows what you
+  opened lately, whose turn it is and who's next, and the notes changed
+  last.
 - **Run a game** on the start screen, and **DM screen** before each
   campaign folder's name, both in gold.
 
@@ -128,7 +143,12 @@ it. It's a game master's tool: the character sheet works as it did.
 
 ### Changes
 
-- Number boxes are centred, in one style, across the app.
+- Number boxes are centred, in one style, across the app, and a ticked
+  check box shows a tick.
+- Drop-down lists on the DM screen open to their full length (they
+  showed one line at a time).
+- After the old folder is moved, MIMIC says once where everything is
+  now, and if any older copies were kept.
 - The DM screen fits a 1280-pixel-wide screen: the map's ribbon folds
   its buttons up, the enemy cards go into one column, and the Tools
   tab's choices wrap, with each tool's Roll button at the top right.

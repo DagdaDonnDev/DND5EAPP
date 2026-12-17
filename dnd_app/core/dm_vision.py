@@ -191,7 +191,7 @@ def map_lights(m, fid) -> list:
             pre = light_preset(pr["light"])
             if pre:
                 out.append((pr["x"], pr["y"], pre[1], pre[2]))
-    return out
+    return out + M.wall_lights(m, fid)              # (a wall of fire burns bright)
 
 
 def dark_sources(m, fid) -> list:
