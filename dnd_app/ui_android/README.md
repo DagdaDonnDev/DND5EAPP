@@ -68,7 +68,7 @@ Conventions every screen follows:
   opens it and shows how many filters are set. The filters keep their
   own ids, so each browser reads them exactly as before.
 
-Saving: characters are saved in the shared Documents/MIMIC Characters
+Saving: characters are saved in the shared Documents/MIMIC/Characters
 folder (the app's private one if shared storage can't be written; saves
 from before are copied across once), or a folder picked in Settings
 (inside Documents or Download -- the only places Android lets apps

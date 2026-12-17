@@ -358,7 +358,7 @@ QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QTextEdi
     border: 2px solid {ind}; background: {s};
 }}
 /* "-  value  +": down button on the left, up on the right, full height */
-QSpinBox, QDoubleSpinBox {{ padding-left: 2px; padding-right: 2px; }}   /* Qt leaves room for both buttons itself */
+QSpinBox, QDoubleSpinBox {{ padding-left: 2px; padding-right: 2px; qproperty-alignment: AlignCenter; }}   /* Qt leaves room for both buttons itself; the number in the middle, everywhere */
 QSpinBox::down-button, QDoubleSpinBox::down-button {{
     subcontrol-origin: border; subcontrol-position: center left;
     width: 24px; height: 200px; background: {bo}; border: none;

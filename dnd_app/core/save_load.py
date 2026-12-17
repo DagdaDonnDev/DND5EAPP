@@ -11,12 +11,19 @@ from datetime import datetime
 from .character import new_character
 
 # The app's own config folder (app_settings.json lives here). Characters
-# used to be saved here too; they now default to Documents/MIMIC
-# Characters -- see get_save_dir() -- and older saves are copied across
-# once by migrate_saves_once().
+# used to be saved here too; they now default to Documents/MIMIC/Characters
+# -- see get_save_dir() -- and older saves are copied across once by
+# migrate_saves_once(), or moved whenever they're found by update_folders().
 SAVE_DIR = os.path.join(os.path.expanduser("~"), ".dnd_characters")
 LEGACY_SAVE_DIR = SAVE_DIR
-SAVES_SUBDIR = "MIMIC Characters"
+# Documents/MIMIC holds a folder for characters and one for the DM
+# screen's maps (before 8.0, characters were in Documents/MIMIC Characters,
+# with the DM screens in a DM Screens folder inside it)
+MIMIC_SUBDIR = "MIMIC"
+SAVES_SUBDIR = os.path.join(MIMIC_SUBDIR, "Characters")
+MAPS_SUBDIR = os.path.join(MIMIC_SUBDIR, "Maps")
+OLD_SAVES_SUBDIR = "MIMIC Characters"
+OLD_DM_SUBDIR = "DM Screens"
 CURRENT_VERSION = "1.1"
 
 # A platform can supply its own default (the Android app picks shared
@@ -64,7 +71,7 @@ def is_writable_dir(path: str) -> bool:
 
 def get_save_dir() -> str:
     """Where characters are saved: the folder chosen in Settings, else the
-    default (Documents/MIMIC Characters); the old config folder only as
+    default (Documents/MIMIC/Characters); the old config folder only as
     a last resort if neither can be written."""
     from .app_settings import get_custom_save_dir
     for candidate in (get_custom_save_dir(), default_save_dir()):
@@ -72,6 +79,109 @@ def get_save_dir() -> str:
             return candidate
     os.makedirs(LEGACY_SAVE_DIR, exist_ok=True)
     return LEGACY_SAVE_DIR
+
+
+def maps_dir() -> str:
+    """Where the DM screen keeps each campaign's maps, notes and fight, and
+    the pictures under its maps: Documents/MIMIC/Maps (a DM Screens folder
+    in the character folder if that can't be written)."""
+    path = os.path.join(documents_dir(), MAPS_SUBDIR)
+    if is_writable_dir(path):
+        return path
+    path = os.path.join(get_save_dir(), OLD_DM_SUBDIR)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+OLDER_COPIES = "Older copies"
+
+
+def _same_path(a: str, b: str) -> bool:
+    return bool(a) and bool(b) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _move_tree(src: str, dst: str, skip=()) -> int:
+    """Move a folder's files into another, folders and all, and remove what
+    it leaves empty. A file already there that's the same is dropped; one
+    that differs keeps the newer of the two in place, the other in an
+    "Older copies" folder beside it -- nothing is lost. How many were moved."""
+    import filecmp
+    import shutil
+    n = 0
+    for here, dirs, files in os.walk(src, topdown=True):
+        if os.path.abspath(here) == os.path.abspath(src):
+            dirs[:] = [d for d in dirs if d not in skip]
+        rel = os.path.relpath(here, src)
+        to = os.path.normpath(os.path.join(dst, rel))
+        for f in files:
+            a, b = os.path.join(here, f), os.path.join(to, f)
+            try:
+                if f.startswith(".mimic_write_test"):
+                    os.remove(a)
+                    continue
+                os.makedirs(to, exist_ok=True)
+                if not os.path.exists(b):
+                    shutil.move(a, b)
+                    n += 1
+                elif filecmp.cmp(a, b, shallow=False):
+                    os.remove(a)
+                else:
+                    keep_dir = os.path.normpath(os.path.join(dst, OLDER_COPIES, rel))
+                    os.makedirs(keep_dir, exist_ok=True)
+                    older = os.path.join(keep_dir, f)
+                    if os.path.getmtime(a) > os.path.getmtime(b):
+                        shutil.move(b, older)               # (the one there is older: it moves aside)
+                        shutil.move(a, b)
+                        n += 1
+                    else:
+                        shutil.move(a, older)
+            except OSError:
+                continue                                    # (left where it was, to try again next time)
+    for here, _dirs, _files in os.walk(src, topdown=False):
+        if os.path.basename(here) in skip and os.path.dirname(os.path.abspath(here)) == os.path.abspath(src):
+            continue
+        try:
+            os.rmdir(here)                                  # (only if it's empty)
+        except OSError:
+            pass
+    return n
+
+
+def update_folders(old_dirs=None) -> int:
+    """The folders from before 8.0, moved to where they go now, whenever
+    they're found: the characters (and their export folders) from
+    Documents/MIMIC Characters into Documents/MIMIC/Characters (unless
+    Settings picked another folder), and the DM screens from its DM
+    Screens folder into Documents/MIMIC/Maps. The old folder goes once
+    it's empty. A Settings folder that was the old one becomes the
+    default. How many files were moved."""
+    from .app_settings import get_custom_save_dir, set_custom_save_dir
+    if old_dirs is None:
+        old_dirs = [os.path.join(documents_dir(), OLD_SAVES_SUBDIR)]
+    custom = get_custom_save_dir()
+    if custom and any(_same_path(custom, o) for o in old_dirs):
+        set_custom_save_dir("")
+        custom = ""
+    n = 0
+    for old in old_dirs:
+        if not os.path.isdir(old) or _same_path(old, get_save_dir()):
+            continue
+        dm_old = os.path.join(old, OLD_DM_SUBDIR)
+        if os.path.isdir(dm_old):
+            n += _move_tree(dm_old, maps_dir())
+        if not custom and is_writable_dir(default_save_dir()):
+            n += _move_tree(old, default_save_dir(), skip=(OLD_DM_SUBDIR,))
+        else:
+            try:
+                os.rmdir(old)
+            except OSError:
+                pass
+    # a Settings folder's own DM Screens folder (where they were kept before 8.0)
+    if custom:
+        dm_old = os.path.join(custom, OLD_DM_SUBDIR)
+        if os.path.isdir(dm_old) and not _same_path(dm_old, maps_dir()):
+            n += _move_tree(dm_old, maps_dir())
+    return n
 
 
 def copy_saved_characters(src_dir: str, dst_dir: str, move: bool = False) -> int:

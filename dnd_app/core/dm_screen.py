@@ -6,9 +6,8 @@ folder (a newer copy of a character already there replaces it: a level-up).
 
 Everything the DM tracks in play -- hit points, temporary hit points,
 conditions, initiative, monsters, notes -- is kept in the DM screen's own
-file, <save dir>/DM Screens/<campaign>.json, never in the players'
-character files. (list_saved_characters() only reads the save folder's top
-level, so that subfolder is never mistaken for characters.)
+file, Documents/MIMIC/Maps/<campaign>.json (core.save_load.maps_dir),
+never in the players' character files.
 
 Encounter difficulty is the 2014 Dungeon Master's Guide's: each
 character's XP thresholds added up, against the monsters' XP times the
@@ -48,9 +47,9 @@ ABILITIES = ("STR", "DEX", "CON", "INT", "WIS", "CHA")
 # ── where it's kept ─────────────────────────────────────────────────────────
 
 def dm_dir() -> str:
-    path = os.path.join(get_save_dir(), "DM Screens")
-    os.makedirs(path, exist_ok=True)
-    return path
+    """The DM screens' folder: Documents/MIMIC/Maps."""
+    from dnd_app.core.save_load import maps_dir
+    return maps_dir()
 
 
 def remember_last(campaign: str):

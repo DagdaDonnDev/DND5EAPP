@@ -38,7 +38,7 @@ def _choice(values, current, on_pick, name):
         p.clicked.connect(lambda _c=False, v=v: on_pick(v))
     holder._group = group
     natural = sum(b.sizeHint().width() for b in group.buttons()) + 4 * (len(values) - 1)
-    holder.setMinimumWidth(min(natural, 560))
+    holder.setMinimumWidth(min(natural, 280))      # (narrower, they wrap onto more rows)
     return holder
 
 
@@ -188,7 +188,7 @@ class ToolsPage(QWidget):
                            "hook": "Something to set them off"}[key], TEXT2, FS_SMALL, wrap=False))
         head.addStretch(1)
         pl.addLayout(head)
-        controls = QHBoxLayout(); controls.setSpacing(24); controls.setAlignment(Qt.AlignLeft | Qt.AlignBottom)
+        controls = QHBoxLayout(); controls.setSpacing(18); controls.setAlignment(Qt.AlignLeft | Qt.AlignBottom)
         getattr(self, f"_controls_{key}")(controls)
         go = _btn({"loot": "Roll the loot", "encounter": "Roll an encounter", "names": "Make names", "shop": "Stock the shop",
                    "tavern": "Name a tavern", "weather": "Roll the weather", "hook": "Roll a hook"}[key], GOLD,
@@ -197,7 +197,7 @@ class ToolsPage(QWidget):
         go.setObjectName(f"toolRoll_{key}")
         _icons.set_button_icon(go, "dice", 18)
         go.clicked.connect(lambda _c=False, k=key: self.roll(k))
-        controls.addWidget(go, 0, Qt.AlignBottom)
+        head.addWidget(go, 0, Qt.AlignVCenter)        # (top right: the row of choices has the width)
         controls.addStretch(1)
         pl.addLayout(controls)
         scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.NoFrame)
@@ -214,6 +214,10 @@ class ToolsPage(QWidget):
     def _field(self, lay, cap, w):
         if isinstance(w, (QSpinBox, QComboBox)):
             _row_height(w)
+        if isinstance(w, QComboBox):
+            # (as wide as about 22 letters, not its longest entry: the page fits a narrower window)
+            w.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            w.setMinimumContentsLength(14)
         col = QVBoxLayout(); col.setSpacing(6)
         col.addWidget(_cap(cap)); col.addWidget(w)
         lay.addLayout(col)
@@ -233,7 +237,8 @@ class ToolsPage(QWidget):
     def _controls_encounter(self, lay):
         w = _choice(T.PLACES, self.opts["place"], lambda v: self._set("place", v), "Where")
         self._field(lay, "WHERE", w)
-        self._party_lbl = _h("", TEXT, FS_BODY, wrap=False)
+        self._party_lbl = _h("", TEXT, FS_BODY)
+        self._party_lbl.setMaximumWidth(260)
         self._field(lay, "THE PARTY", self._party_lbl)
         self._field(lay, "TIME", _choice(("Day", "Night"), self.opts["time"], lambda v: self._set("time", v), "Time"))
 
@@ -274,7 +279,6 @@ class ToolsPage(QWidget):
         box.addItem("Any of them", "")
         for t in T.hook_tables():
             box.addItem(t, t)
-        box.setMinimumWidth(320)
         box.activated.connect(lambda _i: self._set("hook", box.currentData()))
         self._field(lay, "FROM", box)
 
@@ -605,7 +609,7 @@ class ToolsPage(QWidget):
         lay.addLayout(row(op)); lay.addStretch(1)
 
         for i, key in enumerate(("travel", "falling", "coins", "carrying", "dice", "difficulty")):
-            grid.addWidget(cards[key], i // 3, i % 3)
+            grid.addWidget(cards[key], i // 2, i % 2)
         bl.addLayout(grid)
         bl.addStretch(1)
         scroll.setWidget(body)

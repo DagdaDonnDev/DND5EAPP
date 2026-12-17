@@ -5,6 +5,182 @@ Changes, Fixes and Known issues.
 
 ---
 
+## v8.0 · "Behind the Screen" · 16 December 2026
+
+### Overview
+
+A DM screen, on desktop: one for each campaign folder, with the party's
+characters, initiative, monsters from the Bestiary and the encounter's
+difficulty, a map builder with a 3D view and a second window for the
+players, notes in sections with a quest board, a browser for every book,
+and a Tools tab of things to roll up and work out. Ctrl+K searches all of
+it. It's a game master's tool: the character sheet works as it did.
+
+### New
+
+- **The DM screen** (desktop): **Run a game** on the start screen opens
+  the campaign you ran last, or asks which; **DM screen** before a
+  campaign folder's name opens that one. The party is the characters in
+  the folder. Players send theirs as exported `.json` files and
+  **Import → Character…** (Ctrl+I) puts them there; a newer file of one
+  already there (a level-up) replaces it, keeping its damage and
+  conditions. What the DM tracks is kept in a file of its own, one per
+  campaign in `Documents/MIMIC/Maps`, never in the players' characters.
+- **Party tab:** Players, Enemies and Allies as tabs that scroll.
+  - **A player's card:** hit points (damage, healing and temporary hit
+    points), AC, spell save DC, passive Perception, Insight and
+    Investigation, conditions and timers.
+  - **A monster's card** is sized by its chess piece: a king or queen
+    gets the whole stat block, a rook or bishop half, a knight or pawn a
+    line. **Open** shows any card's full stat block. Monsters of one
+    kind share a card, with a hit point row for each.
+  - **Recharge:** a "Recharge 5–6" action has a chip. Press it when the
+    monster uses it; at the start of its next turn the d6 is rolled for
+    you and the initiative tells you whether it's back.
+  - **Timers:** for a spell or effect, in rounds, on a creature, and held
+    by its caster when it needs concentration. It counts down on the
+    holder's turn and ends itself; dropping concentration ends what it
+    held.
+- **Initiative:** add monsters from the Bestiary (Ctrl+M) with how many,
+  type the players' initiative and roll the monsters', and step through
+  turns (Ctrl+Right, Ctrl+Left). Each row shows the creature's piece or
+  portrait, a flame when a recharge is spent and an hourglass when a
+  timer is on it.
+  Clicking a row shows its card; double-clicking opens its stat block.
+  At the start of a turn the screen says what came back and what ends.
+- **Encounter difficulty**, by the 2014 Dungeon Master's Guide: the
+  party's XP thresholds against the monsters' XP and the multiplier for
+  how many there are.
+- **Maps:** a start screen of your maps in categories (Dungeons,
+  Wilderness, Towns, and your own) with a picture of each; **New**,
+  **Duplicate** and **Open**. The editor is laid out like Word: a quick
+  row, then the Build, Dress, Play, View and Map tabs, with big and small
+  buttons that fold up as the window narrows, and an optional side bar.
+  - **Build:** rooms, walls, doors that snap onto walls, stairs and
+    slopes, and floors for storeys and cellars. A map picture
+    (**Import → Map (2D)…**) goes underneath to line up and trace, and
+    the trace snaps gently to walls already drawn. The grid grows to fit
+    what you draw.
+  - **Dress:** ground looks (stone, planks, sand, grass, dirt…), water,
+    mud, lava and other hazards, shapes (crates, pillars, domes,
+    spheres, cones…), trees, and ready-made scenery: trees, rocks,
+    cliffs, camps, fences and docks. Lights of several brightnesses and
+    darkness; their rings stop at walls, and each has an on/off switch.
+  - **Play:** the party as checkers and monsters as chess pieces, by
+    size. Select several (Ctrl+click or drag a box) to move them, copy
+    and paste. A piece's panel has its hit points (maximum, current and
+    temporary), conditions and size. Pieces go up and down stairs.
+  - **Spell areas:** spheres, cubes, cones, lines and walls, with ready
+    ones for common spells. They aim in 5-degree steps. **Saves and
+    damage** lists every creature caught: roll its save or type the
+    player's, against your DC, then deal the damage, halved on a save,
+    with each creature's resistances, immunities and vulnerabilities.
+  - **Wall of Fire** drags from point to point, up to 60 ft, a foot thick
+    and one square deep. It follows the grid lines by default, stepping
+    round where it goes slantwise (**Follow the grid** turns that off),
+    and stops at the first wall, closed door or window in its way
+    (**Through walls** puts it through them). Pick its hot side: the
+    10 ft beyond it is shaded and the creatures there are listed, and
+    when one ends its turn there or inside the wall, the initiative says
+    5d8 fire. It can be a ring instead, up to 20 ft across, hot inside
+    or out. Nobody sees through it.
+  - **Hints:** marks paint squares for you alone or for the players too;
+    twinkles put a glint on the players' map to show where to look.
+  - **View:** the time of day (Day, Dusk or Night), line of sight and
+    darkvision, the map through one creature's eyes, and 2D or 3D
+    (Ctrl+3). The 3D view has real light from every light, with walls
+    casting shadows, and falls back to 2D on a computer that can't show
+    it.
+- **The players' window:** a second window for a screen the players can
+  see, with fog of war and what the party can see from where they
+  stand. Nothing reaches it until you press **Show players**
+  (Ctrl+Enter), so you can change things first. It can show the turn
+  order (names, or names and who's bloodied) with each one's portrait or
+  piece, and spell areas when you choose. Alt+click pings a spot on both.
+- **Notes**, in sections: Sessions, NPCs, Enemies, Places, Quests, Loot,
+  House rules and Loose ends, plus your own. A note can link to a player,
+  a monster, a map, another note or anything in the books.
+  - **The quest board:** Quests as Open, Active, Done and Failed columns.
+    Drag a quest between them; each shows its reward and links, and the
+    bin deletes it.
+- **Browsers**, a tab each: Spells, Monsters, Items, Feats, Rules,
+  Traps, Tables and Lore. Rules has the conditions, the common rules and
+  the variant rules; Traps has traps, hazards and objects; Tables has
+  1,932 tables, rolled for you where there's a die; Lore has deities,
+  cults and boons. A spell's area goes straight onto the map, and a
+  monster into the fight.
+- **Tools tab:** roll up loot, an encounter, names, a shop, a tavern, the
+  weather or an adventure hook; work out travel, falling and jumping,
+  carrying, coins, dice and encounter difficulty.
+- **Search** (Ctrl+K, or **Search…** in the top bar): who's in the
+  fight, your notes and maps first, then every book. The arrow keys and
+  Enter, or a click, take you there.
+- **Run a game** on the start screen, and **DM screen** before each
+  campaign folder's name, both in gold.
+
+- **A MIMIC folder in Documents** with two folders in it: Characters
+  for your characters, and Maps for the DM screen's maps, notes and
+  fights. Whenever MIMIC finds the old `Documents/MIMIC Characters`
+  folder it moves what's in it across (the DM Screens folder into Maps)
+  and removes it once it's empty. A file that's in both places is never
+  lost: the newer stays, the other goes in an `Older copies` folder. If
+  Settings → Character Folder was the old folder, it's the new one now.
+
+### Changes
+
+- Number boxes are centred, in one style, across the app.
+- The DM screen fits a 1280-pixel-wide screen: the map's ribbon folds
+  its buttons up, the enemy cards go into one column, and the Tools
+  tab's choices wrap, with each tool's Roll button at the top right.
+- The shortcuts list (Reference → Shortcuts) has the DM screen's keys.
+
+### Known issues
+
+- The DM screen is desktop only.
+- The 2024 rules aren't supported.
+
+---
+
+## v7.1 · "Picture This" · 15 December 2026
+
+### Overview
+
+Your own picture on the sheet, search across everything, spell cards to
+print, and a summary of the session for your notes. On desktop and
+Android.
+
+### New
+
+- **Your picture:** click the round portrait beside your name at the top
+  of the sheet (tap it on Android) to use a picture of your own, then
+  drag and zoom it into the circle. Without one, it's your class's
+  emblem.
+- **Search everything:** Ctrl+K on desktop, or the search box at the top
+  of the Android menu, finds any spell, action, item, feature, feat,
+  condition, creature or page by name, yours first, and says where it
+  lives. Enter or a tap goes there; the magnifying glass shows its
+  details.
+- **Spell cards** (Export → Spell cards; on Android, Save & Export →
+  Spell cards): a PDF of cards to print and cut out: the spells you can
+  cast now, every spell you know, or your ★ favourites, nine playing
+  cards or four index cards to a page. Each card has the casting time,
+  range, components and duration, what it does, what a higher slot
+  adds, and if you like your own save DC, attack and damage, with a bar
+  in your class's colour. **Save ink** prints them white with black
+  lines.
+- **Session summary:** on one of your Notes pages, **Session summary**
+  (beside **+ New entry**) lists what happened since you opened the
+  character, the last summary or the last long rest: damage and healing,
+  spells cast, items used up, what you gained and rests, and your rolls
+  if you want them. Untick what you don't want and it goes under
+  today's heading, as text you can edit.
+
+### Known issues
+
+- The 2024 rules aren't supported.
+
+---
+
 ## v7.0 · "Call of the Wild" · 17 November 2026
 
 ### Overview

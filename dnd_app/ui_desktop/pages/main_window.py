@@ -69,6 +69,7 @@ SHORTCUTS = [
     ("Ctrl+Right / Ctrl+Left", "DM screen: next turn / back a turn"),
     ("Ctrl+M", "DM screen: add monsters from the Bestiary"),
     ("Ctrl+I", "DM screen: import a player's character"),
+    ("Ctrl+K", "DM screen: search the fight, notes, maps and every book"),
     ("V B F W T G K A L H M N E", "DM screen map: Select, Room, Ground, Wall, Trace, Environment, Shape, "
                                   "Spell area, Light, Fog, Mark, Twinkle, Erase"),
     ("O / S", "DM screen map: the Wall tool putting in doors / the Room tool putting down stairs"),
@@ -1062,9 +1063,12 @@ class CharacterCreatorApp(QMainWindow):
         self._bestiary = None
 
         # Characters used to be saved in the hidden ~/.dnd_characters
-        # folder; they now live in Documents/MIMIC Characters (or the
-        # folder picked in Settings). Copied across once -- originals kept.
-        from dnd_app.core.save_load import migrate_saves_once, LEGACY_SAVE_DIR
+        # folder (copied across once, originals kept), then in
+        # Documents/MIMIC Characters; they now live in Documents/MIMIC/
+        # Characters (or the folder picked in Settings), the DM screens in
+        # Documents/MIMIC/Maps. The old folders are moved whenever they're found.
+        from dnd_app.core.save_load import migrate_saves_once, update_folders, LEGACY_SAVE_DIR
+        update_folders()
         migrate_saves_once(LEGACY_SAVE_DIR, "migrated_legacy_saves")
 
         self._start = StartMenu(self)

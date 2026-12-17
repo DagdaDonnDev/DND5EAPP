@@ -166,6 +166,13 @@ class DmScreen(QWidget):
         self._sub = _h("", TEXT2, FS_SMALL, wrap=False)
         bl.addWidget(self._sub, 0, Qt.AlignBottom)
         bl.addStretch(1)
+        find = _btn("Search…   Ctrl+K", TEXT2, variant="chip", height=40, min_height0=True, font_size=FS_BODY)
+        find.setObjectName("dmFind")
+        _icons.set_button_icon(find, "search", 18)
+        find.setToolTip("Find anything: who's in the fight, your notes and maps, monsters, spells, items, "
+                        "feats, rules, traps, tables and lore  (Ctrl+K)")
+        find.clicked.connect(self.search)
+        bl.addWidget(find)
         reload_btn = _btn("Reload party", TEAL, variant="chip", height=40, min_height0=True, font_size=FS_BODY)
         reload_btn.setObjectName("dmReload")
         _icons.set_button_icon(reload_btn, "refresh", 18)
@@ -204,13 +211,40 @@ class DmScreen(QWidget):
         # ── Party: the cards on the left, initiative on the right ─────────
         party_page = QWidget()
         pl = QHBoxLayout(party_page); pl.setContentsMargins(16, 16, 16, 16); pl.setSpacing(16)
+        left = QVBoxLayout(); left.setSpacing(10)
+        tabs = QHBoxLayout(); tabs.setSpacing(6)
+        self._party_tab = "players"
+        self._side_btns = {}
+        for key, text, icon, colour in (("players", "Players", "pawn", TEAL), ("monster", "Enemies", "skull", CRIMSON),
+                                        ("ally", "Allies", "paw", GREEN)):
+            b = _btn(text, SURF2, variant="neutral", height=34, min_height0=True, font_size=FS_BODY)
+            _icons.set_button_icon(b, icon, 16, colour)
+            b.setCheckable(True); b.setObjectName(f"dmSide_{key}")
+            b.setStyleSheet(b.styleSheet() + f"QPushButton:checked{{background:{qa(colour, 0x40)};border-color:{colour};"
+                                             f"color:{TEXT};}}")
+            b.clicked.connect(lambda _c=False, k=key: self.show_side(k))
+            tabs.addWidget(b); self._side_btns[key] = b
+        tabs.addStretch(1)
+        self._open_all = _btn("Open all", SURF2, variant="neutral", height=34, min_height0=True, font_size=FS_SMALL)
+        self._open_all.clicked.connect(lambda: self._open_cards(True))
+        self._fold_all = _btn("Fold all", SURF2, variant="neutral", height=34, min_height0=True, font_size=FS_SMALL)
+        self._fold_all.clicked.connect(lambda: self._open_cards(False))
+        tabs.addWidget(self._open_all); tabs.addWidget(self._fold_all)
+        left.addLayout(tabs)
         scroll = QScrollArea(); scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._cards_scroll = scroll
+        self._cols = 2
+        scroll.viewport().installEventFilter(self)      # (narrow: the cards in one column)
         self._cards_host = QWidget()
         self._cards = QGridLayout(self._cards_host)
         self._cards.setContentsMargins(0, 0, 4, 0); self._cards.setSpacing(12)
+        self._cards.setColumnStretch(0, 1); self._cards.setColumnStretch(1, 1)
         scroll.setWidget(self._cards_host)
-        pl.addWidget(scroll, 1)
+        left.addWidget(scroll, 1)
+        pl.addLayout(left, 1)
+        self._opened, self._folded = set(), set()    # cards opened or folded against their piece's default
+        self._focus_id = None
         side = QVBoxLayout(); side.setSpacing(12)
         side.addWidget(self._build_initiative(), 1)
         side.addWidget(self._build_encounter())
@@ -248,7 +282,7 @@ class DmScreen(QWidget):
         self._pages.currentChanged.connect(self._page_changed)
 
         for keys, fn in (("Ctrl+Right", self._next), ("Ctrl+Left", self._prev),
-                         ("Ctrl+M", self._add_monster), ("Ctrl+I", self._import)):
+                         ("Ctrl+M", self._add_monster), ("Ctrl+I", self._import), ("Ctrl+K", self.search)):
             sc = QShortcut(QKeySequence(keys), self); sc.activated.connect(fn)
         self._show_page(0)
         self.reload_party()
@@ -280,6 +314,11 @@ class DmScreen(QWidget):
             self._browsers[kind] = BrowserPage(self, kind)
             holder.layout().addWidget(self._browsers[kind])
         return self._browsers[kind]
+
+    def search(self):
+        """Ctrl+K: find anything on the DM screen."""
+        from dnd_app.ui_desktop.dm_search import open_search
+        open_search(self)
 
     def browse(self, kind, name):
         """A browser's tab, open on one (a note's link to it)."""
@@ -421,6 +460,19 @@ class DmScreen(QWidget):
             it = self._cards.takeAt(0)
             if it.widget():
                 it.widget().deleteLater()
+        for r in range(self._cards.rowCount()):
+            self._cards.setRowStretch(r, 0)
+        order = self.state["init"]["order"]
+        n_m = sum(1 for e in order if e.get("kind") == "monster")
+        n_a = sum(1 for e in order if e.get("kind") == "ally")
+        for key, text, n in (("players", "Players", len(self._party)), ("monster", "Enemies", n_m), ("ally", "Allies", n_a)):
+            b = self._side_btns[key]
+            b.setText(f"{text} · {n}"); b.setChecked(key == self._party_tab)
+        side = self._party_tab != "players"
+        self._open_all.setVisible(side); self._fold_all.setVisible(side)
+        if side:
+            self._fill_side()
+            return
         if not self._party:
             empty = QFrame(); empty.setObjectName("dmEmpty")
             empty.setStyleSheet(f"QFrame#dmEmpty{{background:{SURF};border:1px dashed {BORDER2};border-radius:12px;}}"
@@ -437,6 +489,147 @@ class DmScreen(QWidget):
         for i, (key, _path, char, st) in enumerate(self._party):
             self._cards.addWidget(self._card(key, char, st, key == turn_key), i // 2, i % 2)
         self._cards.setRowStretch((len(self._party) + 1) // 2, 1)
+
+    def show_side(self, key):
+        self._party_tab = key
+        self._fill_cards()
+
+    def card_open(self, creature, entries):
+        return creature in self._opened and creature not in self._folded
+
+    def toggle_card(self, creature):
+        entries = [e for e in self.state["init"]["order"] if (e.get("creature") or e.get("name")) == creature]
+        if self.card_open(creature, entries):
+            self._opened.discard(creature); self._folded.add(creature)
+        else:
+            self._folded.discard(creature); self._opened.add(creature)
+        self._fill_cards()
+
+    def _open_cards(self, on):
+        from dnd_app.core import dm_combat as C
+        names = [c for c, _es in C.groups(self.state["init"]["order"], self._party_tab)]
+        if on:
+            self._opened |= set(names); self._folded -= set(names)
+        else:
+            self._folded |= set(names); self._opened -= set(names)
+        self._fill_cards()
+
+    def _fill_side(self):
+        """The enemies' (or allies') cards: by chess piece, the same creatures together."""
+        from dnd_app.core import dm_combat as C
+        from dnd_app.ui_desktop.dm_cards import creature_card
+        gs = C.groups(self.state["init"]["order"], self._party_tab)
+        if not gs:
+            self._cards.addWidget(_h("None in the fight. Add some from the Bestiary (Add monster).", TEXT2, FS_BODY),
+                                  0, 0, 1, 2)
+            self._cards.setRowStretch(1, 1)
+            return
+        cur = self._current_entry()
+        current = {cur["id"]} if cur else set()
+        cols = self._cols = self._card_cols()
+        self._cards.setColumnStretch(1, 1 if cols == 2 else 0)
+        row, col, focus_w = 0, 0, None
+        for creature, entries in gs:
+            size = C.size_for(C.piece_rank(entries))
+            w = creature_card(self, creature, entries, self.card_open(creature, entries), current, self._focus_id)
+            if size == "full":
+                if col:
+                    row, col = row + 1, 0
+                self._cards.addWidget(w, row, 0, 1, cols, Qt.AlignTop)
+                row += 1
+            else:
+                self._cards.addWidget(w, row, col, Qt.AlignTop)
+                col += 1
+                if col == cols:
+                    row, col = row + 1, 0
+            if self._focus_id and any(e["id"] == self._focus_id for e in entries):
+                focus_w = w
+        self._cards.setRowStretch(row + 1, 1)
+        if focus_w is not None:
+            QTimer.singleShot(50, lambda w=focus_w: self._cards_scroll.verticalScrollBar().setValue(max(0, w.y() - 8)))
+
+    def _card_cols(self):
+        """Two columns of enemy cards when there's room for two side by side, else one."""
+        return 2 if self._cards_scroll.viewport().width() >= 880 else 1
+
+    def eventFilter(self, obj, ev):
+        from PySide6.QtCore import QEvent
+        if (ev.type() == QEvent.Resize and obj is self._cards_scroll.viewport()
+                and self._party_tab != "players" and self._card_cols() != self._cols):
+            self._cols = self._card_cols()
+            QTimer.singleShot(0, self._fill_cards)
+        return super().eventFilter(obj, ev)
+
+    def show_creature(self, e):
+        """An enemy or ally clicked (in the order, on the map): its side's tab, its card open and lit."""
+        if e.get("kind") not in ("monster", "ally"):
+            self._party_tab = "players"; self._show_page(0); self._fill_cards()
+            return
+        creature = e.get("creature") or e.get("name")
+        self._party_tab = e["kind"]
+        self._focus_id = e["id"]
+        self._folded.discard(creature)
+        self._show_page(0)
+        self._fill_cards()
+
+    # ── abilities that recharge, and timers ───────────────────────────────
+    def recharge_use(self, e, action):
+        from dnd_app.core import dm_combat as C
+        C.use(e, action); self._save(); self.refresh()
+
+    def recharge_ready(self, e, action):
+        from dnd_app.core import dm_combat as C
+        C.ready(e, action); self._save(); self.refresh()
+
+    def roll_recharge(self, e, action, low):
+        from dnd_app.core import dm_combat as C
+        n, back = C.roll_recharge(e, action, low)
+        self.state["init"]["notices"] = [f"{e['name']}: {C.short_name(action)} rolled {n}, "
+                                         + ("ready again" if back else "still spent")]
+        self._save(); self.refresh()
+
+    def _timer_popup(self, who, timer=None):
+        """A timer: its name, how many rounds, on whom, who holds it, what's due on its turn."""
+        from PySide6.QtWidgets import QComboBox, QLineEdit, QSpinBox
+        from dnd_app.core import dm_combat as C
+        from dnd_app.ui_desktop.popups import Popup
+        on = C.ident(who) if isinstance(who, dict) else who
+        _r, _m, name = self._record(who if isinstance(who, dict) else who)
+        d = Popup(self, "A timer" if timer is None else "This timer",
+                  f"On {name}. It counts down at the start of the turn of whoever holds it (else {name}'s), "
+                  "and ends at 0. 1 minute is 10 rounds.")
+        what = QLineEdit(timer["name"] if timer else ""); what.setPlaceholderText("Bless, Hold Person, a lit fuse…")
+        what.setStyleSheet(f"QLineEdit{{{d.field_style()}}}"); what.setAccessibleName("What it is")
+        d.extra.addWidget(what)
+        row = QHBoxLayout(); row.setSpacing(8)
+        rounds = QSpinBox(); rounds.setRange(1, 1000); rounds.setValue(timer["rounds"] if timer else 10)
+        rounds.setSuffix(" rounds"); rounds.setAccessibleName("Rounds")
+        holder = QComboBox(); holder.setAccessibleName("Who holds it")
+        holder.addItem("Nobody holds it", "")
+        for e in self.state["init"]["order"]:
+            holder.addItem(f"{self._record(e)[2]} (concentration)", C.ident(e))
+        for key, _p, _c, st in self._party:
+            if holder.findData(key) < 0:
+                holder.addItem(f"{st['name']} (concentration)", key)
+        if timer and timer.get("by"):
+            holder.setCurrentIndex(max(0, holder.findData(timer["by"])))
+        row.addWidget(rounds); row.addWidget(holder, 1)
+        d.extra.addLayout(row)
+        note = QLineEdit(timer["note"] if timer else ""); note.setPlaceholderText("What's due on its turn (a Wisdom save to end it…)")
+        note.setStyleSheet(f"QLineEdit{{{d.field_style()}}}"); note.setAccessibleName("What's due")
+        d.extra.addWidget(note)
+        d.add_button("Cancel", "back", d.reject)
+        if timer is not None:
+            d.add_button("End it", "danger", lambda: (C.end_timer(self.state, timer["id"]), d.reject()))
+        d.add_button("Save" if timer else "Start it", "ok", d.accept).setDefault(True)
+        what.setFocus()
+        if d.run() == QDialog.Accepted and what.text().strip():
+            if timer is not None:
+                timer.update(name=what.text().strip(), rounds=rounds.value(), by=holder.currentData() or "",
+                             note=note.text().strip())
+            else:
+                C.add_timer(self.state, what.text(), rounds.value(), on, holder.currentData() or "", note.text())
+        self._save(); self.refresh()
 
     def _card(self, key, char, st, their_turn):
         from dnd_app.data.class_colors import class_color
@@ -497,22 +690,40 @@ class DmScreen(QWidget):
                   TEXT, FS_SMALL)
         info.setTextFormat(Qt.RichText)
         lay.addWidget(info)
-        lay.addLayout(self._conditions_row(rec, lambda k=key: self._conds_popup(k)))
+        lay.addLayout(self._conditions_row(rec, lambda k=key: self._conds_popup(k), key))
         return card
 
-    def _conditions_row(self, rec, add_fn):
+    def _conditions_row(self, rec, add_fn, who=None):
+        from dnd_app.core import dm_combat as C
         row = QHBoxLayout(); row.setSpacing(5)
         for c in rec.get("conds", []):
             base = c.split(" ")[0]
             chip = _chip(c, PURPLE, "cond_" + base.lower(), f"{c}: click to remove")
             chip.clicked.connect(lambda _c=False, r=rec, c=c: self._remove_condition(r, c))
             row.addWidget(chip)
+        for t in C.timers_on(self.state, who) if who else []:
+            holder = self._record(self._entry_for(t["by"]))[2] if t.get("by") else ""
+            chip = _chip(f"{t['name']} · {t['rounds']}" + (f" · {holder}" if holder else ""), PURP2, "hourglass",
+                         f"{t['name']}: {t['rounds']} round{'s' if t['rounds'] != 1 else ''} left"
+                         + (f", held by {holder}" if holder else "") + (f"\n{t['note']}" if t["note"] else "")
+                         + "\nClick to change or end it")
+            chip.clicked.connect(lambda _c=False, t=t, w=who: self._timer_popup(w, t))
+            row.addWidget(chip)
         add = _chip("Add condition", TEAL, "effects", tooltip="Add a condition")
         add.setObjectName("dmAddCondition")
         add.clicked.connect(add_fn)
         row.addWidget(add)
+        if who:
+            tm = _chip("+ Timer", TEAL, "hourglass", tooltip="A spell or effect that lasts some rounds")
+            tm.clicked.connect(lambda _c=False, w=who: self._timer_popup(w))
+            row.addWidget(tm)
         row.addStretch(1)
         return row
+
+    def _entry_for(self, ident):
+        """The initiative entry (or party key) a timer's id means."""
+        e = next((e for e in self.state["init"]["order"] if e.get("id") == ident), None)
+        return e if e is not None else ident
 
     def _remove_condition(self, rec, cond):
         if cond in rec.get("conds", []):
@@ -677,6 +888,12 @@ class DmScreen(QWidget):
         self._round.setObjectName("dmRound")
         top.addWidget(self._round)
         lay.addLayout(top)
+        self._notice = _h("", TEXT, FS_SMALL); self._notice.setObjectName("dmTurnNotice")
+        self._notice.setTextFormat(Qt.RichText)
+        self._notice.setStyleSheet(f"QLabel{{background:{qa(GOLD, 0x1a)};border:1px solid {GOLD};border-radius:8px;"
+                                   f"padding:6px 8px;color:{TEXT};}}")
+        self._notice.hide()
+        lay.addWidget(self._notice)
         scroll = QScrollArea(); scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         host = QWidget()
@@ -724,6 +941,12 @@ class DmScreen(QWidget):
         self._round.setText(f"Round {init['round']}" if init["round"] else "Not started")
         self._next_btn.setText("Next turn" if init["round"] else "Start combat")
         cur = self._current_entry()
+        notes = init.get("notices") or []
+        if cur is not None and notes:
+            self._notice.setText(f"<b style='color:{GOLD2}'>{self._record(cur)[2]}'s turn:</b> " + " · ".join(notes))
+            self._notice.show()
+        else:
+            self._notice.hide()
         if not init["order"]:
             self._init_rows.addWidget(_h("Add the party and some monsters, set everyone's initiative "
                                          "(click the number), then Start combat.", TEXT2, FS_SMALL))
@@ -780,6 +1003,18 @@ class DmScreen(QWidget):
         rl.addWidget(bar)
         row.setContextMenuPolicy(Qt.CustomContextMenu)
         row.customContextMenuRequested.connect(lambda pos, e=e, w=row: self._row_menu(e, w.mapToGlobal(pos)))
+        from dnd_app.core import dm_combat as C
+        if e.get("spent"):
+            sp = _icons.icon_label("flame", 14, AMBER)
+            sp.setToolTip(", ".join(C.short_name(a) for a in e["spent"]) + ": spent")
+            rl.insertWidget(rl.count() - 1, sp)
+        tms = C.timers_on(self.state, C.ident(e))
+        if tms:
+            ic = _icons.icon_label("hourglass", 14, PURP2)
+            ic.setToolTip("\n".join(f"{t['name']}: {t['rounds']} rounds" for t in tms))
+            rl.insertWidget(rl.count() - 1, ic)
+        row.setCursor(Qt.PointingHandCursor)
+        row.mousePressEvent = (lambda ev, e=e: self.show_creature(e) if ev.button() == Qt.LeftButton else None)
         if e.get("creature"):
             row.mouseDoubleClickEvent = lambda _ev, n=e["creature"]: self._statblock(n)
         return row
@@ -889,12 +1124,25 @@ class DmScreen(QWidget):
     def _next(self):
         if not self.state["init"]["order"]:
             return
+        from dnd_app.core import dm_combat as C
+        ending = self._current_entry()
+        burns = C.burns_at_end(self.state, ending, self._record(ending)[2]) if ending is not None else []
         if self.state["init"]["round"] == 0:
             dm.sort_order(self.state)
-        dm.next_turn(self.state); self._save(); self.refresh()
+        dm.next_turn(self.state)
+        cur = self._current_entry()
+        if cur is not None:
+            C.start_of_turn(self.state, cur)
+            # (the one whose turn just ended, if it stood in a wall of fire's heat)
+            self.state["init"]["notices"] = burns + (self.state["init"].get("notices") or [])
+            if cur.get("kind") != "pc":
+                self._focus_id = cur["id"]
+        self._save(); self.refresh()
 
     def _prev(self):
-        dm.previous_turn(self.state); self._save(); self.refresh()
+        dm.previous_turn(self.state)
+        self.state["init"]["notices"] = []
+        self._save(); self.refresh()
 
     def _end_combat(self):
         from dnd_app.ui_desktop.popups import Tell

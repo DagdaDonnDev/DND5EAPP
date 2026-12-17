@@ -59,7 +59,7 @@ class BigButton(QToolButton):
         self.setToolTip((f"{it.text}  ({it.key})" if it.key else it.text) + (f"\n{it.tip}" if it.tip else ""))
         if it.menu is not None:
             self.setPopupMode(QToolButton.InstantPopup)
-            self.setMenu(it.menu())
+            self.setMenu(_live_menu(self, it))
         else:
             self.clicked.connect(lambda _c=False: it.fn())
         if it.tool or it.check:
@@ -92,7 +92,7 @@ class SmallButton(QToolButton):
         self.setToolTip((f"{it.text}  ({it.key})" if it.key else it.text) + (f"\n{it.tip}" if it.tip else ""))
         if it.menu is not None:
             self.setPopupMode(QToolButton.InstantPopup)
-            self.setMenu(it.menu())
+            self.setMenu(_live_menu(self, it))
         else:
             self.clicked.connect(lambda _c=False: it.fn())
         if it.tool or it.check:
@@ -105,6 +105,20 @@ class SmallButton(QToolButton):
 
 
 QWIDGETSIZE = 16777215
+
+
+def _live_menu(parent, it):
+    """A button's menu, made afresh each time it opens (what's on the map now)."""
+    m = QMenu(parent)
+
+    def fill():
+        m.clear()
+        fresh = it.menu()
+        m._fresh = fresh                     # (its actions live in it)
+        for a in fresh.actions():
+            m.addAction(a)
+    m.aboutToShow.connect(fill)
+    return m
 
 
 class Group(QWidget):
@@ -216,6 +230,9 @@ class Ribbon(QFrame):
 
     def add_tab(self, name, groups):
         page = QWidget()
+        # no minimum width of its own: fit() folds the groups to the room there is,
+        # so the window can still be made narrower than the tab at its fullest
+        page.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         pl = QHBoxLayout(page); pl.setContentsMargins(0, 0, 0, 0); pl.setSpacing(0)
         for i, g in enumerate(groups):
             if i:

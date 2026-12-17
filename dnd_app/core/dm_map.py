@@ -69,7 +69,10 @@ SIZE_SQUARES = {"Tiny": 1, "Small": 1, "Medium": 1, "Large": 2, "Huge": 3, "Garg
 SIZE_DRAW = {"Tiny": 0.5, "Small": 0.8, "Medium": 0.9, "Large": 1.9, "Huge": 2.85, "Gargantuan": 3.8}
 SHAPES = ("sphere", "cylinder", "cube", "cone", "line")
 SHAPE_NAMES = {"sphere": "Sphere (radius)", "cylinder": "Cylinder (radius)", "cube": "Cube",
-               "cone": "Cone", "line": "Line"}
+               "cone": "Cone", "line": "Line", "ring": "Ring (across)"}
+# a wall spell is a wall from point to point, or a ring
+WALL_SHAPES = ("line", "ring")
+RING_MAX_FT = 20        # a ringed wall of fire: up to 20 ft across
 
 # what the Area tool offers first: (name, shape, size ft, line width ft, colour)
 AREA_PRESETS = (
@@ -77,7 +80,7 @@ AREA_PRESETS = (
     ("Burning Hands", "cone", 15, 5, "#f08c00"),
     ("Lightning Bolt", "line", 100, 5, "#4dabf7"),
     ("Thunderwave", "cube", 15, 5, "#748ffc"),
-    ("Wall of Fire", "line", 60, 5, "#fa5252"),
+    ("Wall of Fire", "line", 60, 1, "#fa5252"),          # (1 ft thick)
     ("Spirit Guardians", "sphere", 15, 5, "#fcc419"),
     ("Fog Cloud", "sphere", 20, 5, "#adb5bd"),
     ("Darkness", "sphere", 15, 5, "#343a40"),
@@ -90,7 +93,9 @@ AREA_PRESETS = (
 )
 # spells that make a wall or fill a space where the caster puts them,
 # rather than spreading out from a point: walls don't cut them short
-THROUGH_WALLS = {"Wall of Fire", "Web", "Moonbeam", "Silence", "Darkness", "Hunger of Hadar"}
+THROUGH_WALLS = {"Web", "Moonbeam", "Silence", "Darkness", "Hunger of Hadar"}
+# walls a caster puts up, from point to point: one stops at the first wall in its way
+WALL_SPELLS = {"Wall of Fire"}
 # spells nobody sees through once they're up (a wall of fire is opaque)
 BLOCKS_SIGHT = {"Wall of Fire"}
 # spells cast from the caster's own space ("Self (15-foot cube)"): a cube, a
@@ -168,6 +173,14 @@ def tidy(m: dict) -> dict:
     for key in ("stairs", "pieces", "areas", "lights", "props", "marks", "twinkles"):
         m.setdefault(key, [])
     m.setdefault("grid", True)
+    for a in m["areas"]:
+        # (a Wall of Fire went through walls before 8.0, unless you'd said so)
+        if a.get("name") in WALL_SPELLS:
+            if a.get("through") and not a.get("through_set"):
+                a["through"] = False
+            if a.get("width", 5) == 5 and not a.get("width_set"):
+                a["width"] = 1          # (a wall of fire is a foot thick: older maps had 5 ft)
+            wall_clipped(m, a)
     return m
 
 
@@ -611,6 +624,50 @@ def _crosses(ax, ay, bx, by, s, eps=1e-6):
     return eps < t < 1 - eps and -eps <= u <= 1 + eps
 
 
+def wall_clipped(m, a) -> bool:
+    """A wall spell (Wall of Fire) cut short at the first wall, closed door
+    or window between its ends: it can't be put through one. True if it
+    was. Its length stays in 5-ft steps, at least 5 ft. The length it was
+    put down at is kept ("full"): put through walls, it's that again."""
+    if a.get("name") not in WALL_SPELLS:
+        return False
+    if a.get("shape") == "ring":
+        a["size"] = max(5, min(RING_MAX_FT, int(a["size"])))
+        return False
+    if a.get("shape") != "line":
+        return False
+    full = a.setdefault("full", a["size"])
+    a["size"] = full
+    if a.get("grid", True):
+        # along the grid: as long as the squares it gets through (its path's work)
+        size = len(wall_path(m, a)) * 5
+        if size and size < full:
+            a["size"] = size
+            return True
+        return False
+    if a.get("through"):
+        return False
+    (ax, ay), (bx, by) = area_points(a)
+    first = 1.0
+    for sg in blocking_segments(m, a.get("floor", "f0")):
+        cx, cy, dx, dy = sg
+        rx, ry, qx, qy = bx - ax, by - ay, dx - cx, dy - cy
+        den = rx * qy - ry * qx
+        if abs(den) < 1e-12:
+            continue
+        t = ((cx - ax) * qy - (cy - ay) * qx) / den
+        u = ((cx - ax) * ry - (cy - ay) * rx) / den
+        if 1e-6 < t < first and -1e-6 <= u <= 1 + 1e-6:
+            first = t
+    if first >= 1.0:
+        return False
+    size = max(5, int(first * a["size"] / 5 + 1e-6) * 5)
+    if size >= a["size"]:
+        return False
+    a["size"] = size
+    return True
+
+
 def clear_line(ax, ay, bx, by, segs) -> bool:
     """Nothing in `segs` between the two points."""
     lo_x, hi_x = min(ax, bx) - 1e-9, max(ax, bx) + 1e-9
@@ -644,7 +701,9 @@ def area_sight_segments(m, fid) -> list:
     for a in m.get("areas", []):
         if a.get("floor") != fid or not area_opaque(a):
             continue
-        if a["shape"] == "line":
+        if a.get("name") in WALL_SPELLS and a["shape"] in WALL_SHAPES:
+            segs += [p[:4] for p in wall_path(m, a)]
+        elif a["shape"] == "line":
             (ax, ay), (bx, by) = area_points(a)
             segs.append((ax, ay, bx, by))
         else:
@@ -661,6 +720,136 @@ def area_points(a) -> list:
     s = a["size"] / SQUARE_FT
     ang = math.radians(a.get("angle", 0))
     return [(a["x"], a["y"]), (a["x"] + s * math.cos(ang), a["y"] + s * math.sin(ang))]
+
+
+HOT_FT = 10        # a wall of fire burns within 10 ft of the side the caster picks
+_COMPASS = ("east", "south-east", "south", "south-west", "west", "north-west", "north", "north-east")
+
+
+def compass(dx, dy) -> str:
+    """The way (dx, dy) points on the map, as a compass point (north up)."""
+    return _COMPASS[round(math.degrees(math.atan2(dy, dx)) / 45) % 8]
+
+
+def hot_normal(a):
+    """The way a wall spell's hot side faces: a unit (dx, dy)."""
+    ang = math.radians(a.get("angle", 0))
+    h = -1 if a.get("hot", 1) < 0 else 1
+    return -math.sin(ang) * h, math.cos(ang) * h
+
+
+def hot_side_names(a) -> tuple:
+    """(the hot side's name, the other side's): compass points, or inside
+    and outside for a ring."""
+    if a.get("shape") == "ring":
+        return ("inside", "outside") if a.get("hot", 1) >= 0 else ("outside", "inside")
+    nx, ny = hot_normal(a)
+    return compass(nx, ny), compass(-nx, -ny)
+
+
+def _staircase(x0, y0, x1, y1, most):
+    """Grid corners from (x0, y0) to (x1, y1), a square's side at a time,
+    keeping as close to the straight line as the grid lets; at most `most` sides."""
+    pts = [(x0, y0)]
+    x, y = x0, y0
+    lx, ly = x1 - x0, y1 - y0
+    ln = math.hypot(lx, ly) or 1.0
+    sx, sy = (1 if lx > 0 else -1), (1 if ly > 0 else -1)
+    while (x, y) != (x1, y1) and len(pts) <= most:
+        opts = []
+        if x != x1:
+            opts.append((x + sx, y))
+        if y != y1:
+            opts.append((x, y + sy))
+        x, y = min(opts, key=lambda q: abs((q[0] - x0) * ly - (q[1] - y0) * lx) / ln)
+        pts.append((x, y))
+    return pts
+
+
+def wall_path(m, a) -> list:
+    """A wall spell's wall as pieces [(x0, y0, x1, y1, nx, ny)], each with the
+    way its hot side faces. A line goes straight from end to end, or along
+    the grid lines (corner to corner, stopping at a wall in its way unless
+    it's put through walls); a ring goes round its middle."""
+    h = -1 if a.get("hot", 1) < 0 else 1
+    if a.get("shape") == "ring":
+        r = a["size"] / SQUARE_FT / 2
+        cx, cy = a["x"], a["y"]
+        out = []
+        for i in range(32):
+            t0, t1 = 2 * math.pi * i / 32, 2 * math.pi * (i + 1) / 32
+            x0, y0, x1, y1 = cx + r * math.cos(t0), cy + r * math.sin(t0), cx + r * math.cos(t1), cy + r * math.sin(t1)
+            mx, my = (x0 + x1) / 2 - cx, (y0 + y1) / 2 - cy
+            d = math.hypot(mx, my) or 1.0
+            out.append((x0, y0, x1, y1, -mx / d * h, -my / d * h))      # hot 1: inside
+        return out
+    (ax, ay), (bx, by) = area_points(dict(a, size=a.get("full", a["size"])) if a.get("grid", True) else a)
+    if not a.get("grid", True):
+        ln = math.hypot(bx - ax, by - ay) or 1.0
+        return [(ax, ay, bx, by, -(by - ay) / ln * h, (bx - ax) / ln * h)]
+    x0, y0, x1, y1 = round(ax), round(ay), round(bx), round(by)
+    pts = _staircase(x0, y0, x1, y1, int(a.get("full", a["size"]) // 5))
+    segs = [] if a.get("through") else blocking_segments(m, a.get("floor", "f0"))
+    out, last = [], None
+    for (px, py), (qx, qy) in zip(pts, pts[1:]):
+        ex, ey = qx - px, qy - py
+        nx, ny = -ey * h, ex * h
+        sq = (math.floor((px + qx) / 2 + nx * 0.5), math.floor((py + qy) / 2 + ny * 0.5))
+        if last is not None and segs and not clear_line(last[0] + .5, last[1] + .5, sq[0] + .5, sq[1] + .5, segs):
+            break                                   # (a wall in its way: it stops there)
+        out.append((px, py, qx, qy, nx, ny))
+        last = sq
+    return out
+
+
+def _along(piece, step=0.05):
+    x0, y0, x1, y1, nx, ny = piece
+    ln = math.hypot(x1 - x0, y1 - y0)
+    n = max(1, int(ln / step))
+    for i in range(n):
+        t = (i + 0.5) / n
+        yield x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, nx, ny
+
+
+def wall_squares(m, a) -> set:
+    """The squares a wall spell (a foot thick) stands in: one square deep
+    all along it -- along a grid line, the squares on its hot side."""
+    segs = [] if a.get("through") else blocking_segments(m, a.get("floor", "f0"))
+    out = set()
+    for piece in wall_path(m, a):
+        for px, py, nx, ny in _along(piece):
+            c = (math.floor(px + 0.02 * nx), math.floor(py + 0.02 * ny))
+            if c in out or not (0 <= c[0] < m["w"] and 0 <= c[1] < m["h"]):
+                continue
+            if not segs or clear_line(px, py, c[0] + 0.5, c[1] + 0.5, segs):
+                out.add(c)
+    return out
+
+
+def hot_cells(m, a, wall=None) -> set:
+    """A wall spell's hot side: the square beyond the wall's own on that
+    side, all along it, in a clear line from it (the wall's square and that
+    one are the 10 ft)."""
+    if a.get("shape") not in WALL_SHAPES or a.get("name") not in WALL_SPELLS:
+        return set()
+    wall = area_cells(m, a) if wall is None else wall
+    if not wall:
+        return set()
+    segs = blocking_segments(m, a.get("floor", "f0"))
+    out = set()
+    reach = HOT_FT // SQUARE_FT - 1            # (the wall's own square is the first 5 ft)
+    for piece in wall_path(m, a):
+        for px, py, nx, ny in _along(piece, 0.25):
+            base = (math.floor(px + 0.02 * nx), math.floor(py + 0.02 * ny))
+            if base not in wall:
+                continue
+            for k in range(1, reach + 1):
+                c = (math.floor(px + nx * (k + 0.02)), math.floor(py + ny * (k + 0.02)))
+                if c in wall or c in out or not (0 <= c[0] < m["w"] and 0 <= c[1] < m["h"]):
+                    continue
+                if clear_line(base[0] + .5, base[1] + .5, c[0] + .5, c[1] + .5, segs):
+                    out.add(c)
+    return out
 
 
 def paths_to_area(m, a, x, y) -> list:
@@ -727,7 +916,9 @@ def area_outline(a) -> list:
     ux, uy = math.cos(ang), math.sin(ang)          # along
     vx, vy = -uy, ux                               # across
     shape = a["shape"]
-    if shape in ("sphere", "cylinder"):
+    if shape in ("sphere", "cylinder", "ring"):
+        if shape == "ring":
+            s /= 2                                  # (a ring's size is across it)
         return [(x + s * math.cos(t * math.pi / 24), y + s * math.sin(t * math.pi / 24)) for t in range(48)]
     if shape == "cone":
         return [(x, y), (x + s * ux + s / 2 * vx, y + s * uy + s / 2 * vy),
@@ -760,6 +951,8 @@ def area_cells(m, a) -> set:
     template and in a clear line from its origin (walls, closed doors and
     windows stop it). A line's or a cube's origin is its own edge, so the
     line from the origin is taken from the nearest point of that edge."""
+    if a["shape"] in WALL_SHAPES and a.get("name") in WALL_SPELLS:
+        return wall_squares(m, a)
     poly = area_outline(a)
     xs = [p[0] for p in poly]; ys = [p[1] for p in poly]
     segs = blocking_segments(m, a.get("floor", "f0"))
@@ -779,7 +972,14 @@ def area_cells(m, a) -> set:
                 if hits < (6 if shape == "cone" else 8):
                     continue
             ox, oy = a["x"], a["y"]
-            if shape in ("line", "cube"):
+            if shape == "line" and a.get("name") in WALL_SPELLS:
+                # a wall is all there at once: each square is reached from
+                # the wall's own middle line beside it (cut short at a wall already)
+                length = a["size"] / SQUARE_FT
+                ux, uy = math.cos(ang), math.sin(ang)
+                along = max(0.0, min(length, (px - ox) * ux + (py - oy) * uy))
+                ox, oy = ox + along * ux, oy + along * uy
+            elif shape in ("line", "cube"):
                 # from the point on the origin's face level with this square
                 vx, vy = -math.sin(ang), math.cos(ang)
                 along = (px - ox) * vx + (py - oy) * vy
@@ -854,6 +1054,52 @@ def new_stairs(fid, x, y, w, h, d, kind="stairs", to=None) -> dict:
 def stairs_on(m, fid) -> list:
     """Stairs that start on this floor or arrive at it."""
     return [s for s in m["stairs"] if s.get("floor") == fid or s.get("to") == fid]
+
+
+def stairs_cells(st) -> set:
+    return {(x, y) for x in range(st["x"], st["x"] + st["w"]) for y in range(st["y"], st["y"] + st["h"])}
+
+
+def stairs_top(st) -> set:
+    """The top step: the row (or column) at the end the stairs climb towards."""
+    dx, dy = DIRS[st.get("dir", 0) % 4]
+    cells = stairs_cells(st)
+    if dy:
+        y = st["y"] if dy < 0 else st["y"] + st["h"] - 1
+        return {c for c in cells if c[1] == y}
+    x = st["x"] if dx < 0 else st["x"] + st["w"] - 1
+    return {c for c in cells if c[0] == x}
+
+
+def stairs_for(m, pc):
+    """(stairs, the floor they take it to, 'up' or 'down') for a piece standing on stairs, or None."""
+    cells = piece_cells(pc)
+    for st in m.get("stairs", []):
+        if not st.get("to") or not cells & stairs_cells(st):
+            continue
+        if st.get("floor") == pc.get("floor"):
+            return st, st["to"], "up" if _level(m, st["to"]) > _level(m, st["floor"]) else "down"
+        if st.get("to") == pc.get("floor"):
+            return st, st["floor"], "up" if _level(m, st["floor"]) > _level(m, st["to"]) else "down"
+    return None
+
+
+def _level(m, fid) -> int:
+    return next((f.get("level", 0) for f in m["floors"] if f["id"] == fid), 0)
+
+
+def climbs(m, pc, was) -> tuple | None:
+    """A piece moved from was (x, y) onto the top step of stairs it wasn't on:
+    (the floor it's taken to, 'up' or 'down'), else None."""
+    hit = stairs_for(m, pc)
+    if not hit:
+        return None
+    st, dest, way = hit
+    before = piece_cells({**pc, "x": was[0], "y": was[1]})
+    top = stairs_top(st)
+    if piece_cells(pc) & top and not before & top:
+        return dest, way
+    return None
 
 
 # ── marked squares and twinkles ─────────────────────────────────────────────

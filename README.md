@@ -7,13 +7,13 @@
 <h1 align="center">MIMIC</h1>
 
 <p align="center">
-  <b>A D&D 5e character creator and character sheet</b><br>
+  <b>A D&D 5e character creator, character sheet and DM screen</b><br>
   for Windows, macOS, Linux and Android. Free, and works offline.
 </p>
 
 <!-- github-only -->
 <p align="center">
-  <img alt="Version 7.0.0" src="https://img.shields.io/badge/version-7.0.0-d4a820?style=for-the-badge">
+  <img alt="Version 8.0.0" src="https://img.shields.io/badge/version-8.0.0-d4a820?style=for-the-badge">
   <img alt="Runs on Windows, macOS, Linux and Android" src="https://img.shields.io/badge/runs%20on-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux%20%C2%B7%20Android-5b7af5?style=for-the-badge">
   <img alt="D&D 5e, 2014 rules" src="https://img.shields.io/badge/rules-D%26D%205e%20(2014)-d44040?style=for-the-badge">
   <img alt="Works offline" src="https://img.shields.io/badge/works-offline-18b28a?style=for-the-badge">
@@ -40,6 +40,8 @@ MIMIC builds a character, levels it up and runs its sheet at the table,
 on desktop or Android, from the same character file. It tracks spell
 slots, uses and rests, and works out how features, items and conditions
 change your numbers. You roll the damage, and your DM makes the calls.
+On desktop, the DM has a screen of their own: the party, initiative, maps
+with a window for the players, notes and every book.
 
 <!-- github-only -->
 
@@ -53,6 +55,7 @@ change your numbers. You roll the damage, and your DM makes the calls.
 - Levelling down, changing race or removing a feat removes everything it gave
 - Imports a filled-in official 5e PDF character sheet
 - The same character file opens on desktop and Android
+- A DM screen on desktop: party, initiative, maps in 2D and 3D, a players' window, notes and quests
 - No account or internet connection needed
 
 ---
@@ -75,7 +78,7 @@ python dnd_app/run_dnd_creator.py
 - **Android** — `packaging\android\clean_build_android.bat` makes `dist\MIMIC.apk` to copy to your phone
 - **A new computer** — double-click `packaging\setup_new_computer.bat` once first: it installs what both builds need (Python; WSL, Java and the Android tools)
 
-The guides — [Windows, macOS & Linux](packaging/windows/README.md) and [Android](packaging/android/README.md) — cover first-time setup. The version, **7.0.0**, is set in one place (`dnd_app/ui_android/buildozer.spec`), and both the APK and the Windows EXE (right-click → Properties → Details) carry it.
+The guides — [Windows, macOS & Linux](packaging/windows/README.md) and [Android](packaging/android/README.md) — cover first-time setup. The version, **8.0.0**, is set in one place (`dnd_app/ui_android/buildozer.spec`), and both the APK and the Windows EXE (right-click → Properties → Details) carry it.
 
 ### Troubleshooting
 
@@ -208,10 +211,41 @@ To bring in a paper character, use **Import PDF Sheet** on the start screen with
 
 </details>
 
+<details open>
+<summary><b>Running a game: the DM screen</b> (desktop)</summary>
+
+**Run a game** on the start screen opens the DM screen of the campaign you ran last (or asks which); **DM screen** before a campaign folder's name opens that one. The party is the characters in the folder: players send theirs as exported `.json` files, and **Import → Character…** (Ctrl+I) puts them there. A newer file of one already there (a level-up) replaces it, keeping its damage and conditions. What you track is kept in the DM screen's own file, one per campaign in `Documents/MIMIC/Maps`, never in the players' characters.
+
+| Tab | What's there |
+|---|---|
+| Party | Players, Enemies and Allies as tabs. A player's card has hit points, AC, spell save DC, passive Perception, Insight and Investigation, conditions and timers. A monster's card is sized by its chess piece (a king's whole stat block, a pawn's line), monsters of one kind share a card, and **Open** shows any stat block in full. Beside it: the initiative and the encounter's difficulty |
+| Map | Your maps in categories, and the map editor (below) |
+| Notes | Notes in sections: Sessions, NPCs, Enemies, Places, Quests, Loot, House rules, Loose ends, and your own. A note links to a player, a monster, a map, another note or anything in the books. Quests show as a board: Open, Active, Done and Failed |
+| Tools | Roll up loot, an encounter, names, a shop, a tavern, the weather or an adventure hook; work out travel, falling and jumping, carrying, coins, dice and encounter difficulty |
+| Spells, Monsters, Items, Feats, Rules, Traps, Tables, Lore | A browser for each. A spell's area goes onto the map, a monster into the fight, and a table rolls |
+
+- **In a fight:** add monsters with **Add monster** (Ctrl+M), roll their initiative, type the players', and step through the turns (Ctrl+Right, Ctrl+Left). Click a row for its card, double-click for its stat block.
+- **Recharge:** a "Recharge 5–6" action has a chip on the monster's card. Press it when it's used; at the start of the monster's next turn the d6 is rolled and the initiative says whether it's back.
+- **Timers** (**+ Timer** on a card): a spell or effect, in rounds, on a creature, held by its caster when it needs concentration. It counts down on the holder's turn and ends itself.
+- **Search** (Ctrl+K): who's in the fight, your notes and maps, then every book.
+
+**The map editor** is laid out like Word: a quick row along the top, then tabs of big and small buttons that fold up as the window narrows. Each tool has a key (**Keys and help** on the Map tab lists them).
+
+- **Build:** rooms (B), walls (W) and doors (O), stairs and slopes (S), and floors for storeys and cellars (Page Up, Page Down). **Import → Map (2D)…** puts a battle map picture underneath to line up and trace (T); the trace snaps gently to the walls you've drawn. The grid grows to fit.
+- **Dress:** ground looks and hazards (F), shapes (K), trees and scenery (G), and lights or darkness (L) whose rings stop at walls, each with an on/off switch.
+- **Play:** drag the party (checkers) and monsters (chess pieces) on from the turn order. Ctrl+click or drag a box to select several; Ctrl+C, Ctrl+V, Ctrl+D. Select a piece for its hit points, conditions and size; pieces go up and down stairs.
+- **Spell areas** (A): click where it starts and drag to aim, in 5-degree steps. **Saves and damage** lists every creature caught: roll its save or type the player's, against your DC, and deal the damage, halved on a save, with resistances and immunities counted.
+- **Wall of Fire** drags from point to point, up to 60 ft, a foot thick and one square deep. It follows the grid lines (unless you turn **Follow the grid** off) and stops at the first wall in its way (unless **Through walls** is on). Its hot side's 10 ft is shaded, and a creature ending its turn there or inside it gets a 5d8 fire reminder in the initiative. It can be a ring up to 20 ft across instead, hot inside or out.
+- **Hints:** marks (M) paint squares for you or the players too; twinkles (N) put a glint on the players' map.
+- **View:** Day, Dusk or Night; the map through one creature's eyes; 2D or 3D (Ctrl+3), the 3D lit by every light with walls casting shadows.
+- **The players' window** goes on a screen they can see, with fog of war and what the party can see from where they stand. It changes only when you press **Show players** (Ctrl+Enter). It can show the turn order with each one's portrait or piece (names, or names and who's bloodied). Alt+click pings a spot on both maps.
+
+</details>
+
 <details>
 <summary><b>Saving, sharing and PDFs</b></summary>
 
-- **Characters are saved in `Documents/MIMIC Characters`**, one `.json` file each, with each character's exported sheets in a folder of its own. Settings → Character Folder changes where; on Android it has to be inside Documents or Download.
+- **Everything is saved in `Documents/MIMIC`:** characters in its `Characters` folder, one `.json` file each, with each character's exported sheets in a folder of its own; the DM screen's maps, notes and fights in its `Maps` folder. Settings → Character Folder changes where characters go; on Android it has to be inside Documents or Download. (Before 8.0 it was `Documents/MIMIC Characters`: whenever MIMIC finds that folder it moves what's in it across and removes it; a file in both places keeps the newer, the other going in `Older copies`.)
 - **It saves itself** when you create a character, level up or down, or confirm a choice. For anything else, save with **Ctrl+S** (Android: Save & Export → Save). Leaving a character with unsaved changes asks first, whichever way you leave: back to the menu, another character opened, a new one started, the window closed.
 - **A backup of what's unsaved:** while you have unsaved changes, a copy is kept next to the character's file (`<name>.autosave.json`): written every minute, and on Android whenever you leave the app. If the app ever closes before you've saved, opening that character offers the changes back. Saving, or choosing to discard, removes the copy.
 - **If something goes wrong**, it's noted in `mimic_error_log.txt`: next to MIMIC.exe on desktop, in the character folder on Android. Send that file along with what you were doing.
@@ -263,6 +297,18 @@ Open them with **Ctrl+,** on desktop, or from the menu on Android.
 | Ctrl+F | The search box of the tab you're on, or the start screen's |
 | Ctrl+, | Settings |
 | Ctrl+Q | Quit |
+| **DM screen** | |
+| Ctrl+K | Search the fight, your notes and maps, and every book |
+| Ctrl+Right / Ctrl+Left | Next turn / back a turn |
+| Ctrl+M | Add monsters from the Bestiary |
+| Ctrl+I | Import a player's character |
+| V B F W T G K A L H M N E | Map tools: Select, Room, Ground, Wall, Trace, Environment, Shape, Spell area, Light, Fog, Mark, Twinkle, Erase |
+| O / S | Doors with the Wall tool / stairs with the Room tool |
+| Ctrl+C / V / X / D | Copy, paste, cut, duplicate on the map (Ctrl+Z / Ctrl+Y undo, redo) |
+| Right-drag / middle-drag | Move the map's view / turn it (in 3D, tilt it too) |
+| Ctrl+3 | 2D or 3D |
+| Ctrl+Enter | Show the players what your map shows |
+| Alt+click | Ping a spot on both maps |
 
 </details>
 
@@ -291,6 +337,7 @@ Open them with **Ctrl+,** on desktop, or from the menu on Android.
 - **Companion stat blocks** for the Steel Defender, Wildfire Spirit, Drake Companion, Dancing Item, the Primal Companions, the Eldritch Cannon and mounts
 - **Summons from the Bestiary**: Conjure Animals and the other Conjure spells, Animate Dead, Create Undead, Danse Macabre, Find Familiar, Find Steed and Find Greater Steed, Giant Insect, the demon and devil spells and Summon Beast, Summon Fey and the other spirit spells, and the Figurines of Wondrous Power, Bag of Tricks, Horn of Valhalla and the elemental bowls and braziers. Each creature is on your Creatures page with its own hit points, and one held by concentration goes when it ends
 - **Polymorph, True Polymorph and Shapechange** into any creature they allow, your sheet becoming it
+- **A DM screen** (desktop): party cards, initiative with recharge and timers, encounter difficulty, a map builder in 2D and 3D with a window for the players, notes with a quest board, a Tools tab, and browsers for spells, monsters, items, feats, rules, 85 traps and hazards, 1,932 tables and 546 deities, cults and boons
 - **Shared rules code:** desktop and Android build, level and save a character the same way
 
 <!-- github-only -->
@@ -324,6 +371,23 @@ Open them with **Ctrl+,** on desktop, or from the menu on Android.
   <img src="docs/images/desktop-wizard-summary.png" width="49%" alt="Desktop: the Summary step, the whole character with an edit button on each card">
 </p>
 <p align="center"><sub>Making a new character: a level 1 Half-Elf Sorcerer (Draconic Bloodline).</sub></p>
+<p align="center">
+  <img src="docs/images/desktop-dm-party.png" width="49%" alt="The DM screen's Party tab: the enemies' cards by chess piece, a young red dragon's whole stat block with its Fire Breath spent, beside the initiative and the encounter's difficulty">
+  <img src="docs/images/desktop-dm-map.png" width="49%" alt="The map editor: the ribbon's Play tab over a map of rooms and a corridor, the party as checkers and the monsters as chess pieces, a wall of fire across the goblins' room">
+</p>
+<p align="center">
+  <img src="docs/images/desktop-dm-3d.png" width="49%" alt="The same map in 3D: walls, stairs, water, the monsters as red chess pieces and the wall of fire as a tall red sheet">
+  <img src="docs/images/desktop-dm-players.png" width="49%" alt="The players' window: the map as the party sees it, with the turn order down the side, each one's portrait or piece and who is bloodied">
+</p>
+<p align="center">
+  <img src="docs/images/desktop-dm-saves.png" width="49%" alt="A fireball's saves: each creature caught, its Dexterity save typed in or rolled against DC 13, and the damage it takes">
+  <img src="docs/images/desktop-dm-quests.png" width="49%" alt="Notes: the quest board, with Open, Active, Done and Failed columns">
+</p>
+<p align="center">
+  <img src="docs/images/desktop-dm-search.png" width="49%" alt="Ctrl+K search on the DM screen: fire found in the monsters, spells and items">
+  <img src="docs/images/desktop-dm-tools.png" width="49%" alt="The Tools tab: a hoard rolled on the treasure tables, coins, gems and magic items">
+</p>
+<p align="center"><sub>The DM screen (desktop): The Sunken Bell, a party of four against goblins, ogres and a young red dragon.</sub></p>
 <!-- /github-only -->
 
 ---
@@ -367,11 +431,12 @@ dnd_app/
     save_load.py       save files, the save folder, old-save upgrades
     pdf_sheet.py       the official 5e PDF sheet, both ways
     readme.py          this file, as both apps' Credits screens show it
+    dm_*.py            the DM screen's records: party and initiative, combat, maps, vision, notes, browsers, tools
     error_log.py       mimic_error_log.txt: what went wrong, for fixing it
   data/              Game data: races, classes, spells, feats, items, stat blocks...
     phb2024/           the 2024 rules' data, for later
     themes.py, icon_data.py, flavor_text.py   shared by both apps' looks
-  ui_desktop/        The desktop app (Qt Widgets): pages/, dialogs/, style/
+  ui_desktop/        The desktop app (Qt Widgets): pages/, dialogs/, style/, and dm_*.py, the DM screen
   ui_android/        The Android app (Qt Quick/QML): bridge/, qml/
   run_dnd_creator.py The desktop app's launcher (from source, and the Windows build's)
   main.py            The Android app's launcher (the build puts it in the APK)

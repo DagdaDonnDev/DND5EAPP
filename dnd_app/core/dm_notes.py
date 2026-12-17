@@ -4,7 +4,8 @@ own), each holding notes. Kept in the DM screen's state:
 state["notebook"] = {
     "sections": [{"id", "name", "icon"}],             in the order shown
     "notes": [{"id", "section", "title", "body", "session", "made", "changed",
-               "star": bool, "links": [{"kind", "key", "name"}]}],
+               "star": bool, "links": [{"kind", "key", "name"}],
+               a quest's "stage" (open, active, done, failed) and "reward"}],
 }
 
 A link ("mention") points at a party character (kind "pc", key: its party
@@ -23,6 +24,7 @@ DEFAULT_SECTIONS = (("sessions", "Sessions", "hourglass"), ("npcs", "NPCs", "ide
                     ("quests", "Quests", "star"), ("loot", "Loot", "coins"),
                     ("rules", "House rules", "shield"), ("loose", "Loose ends", "notes"))
 OWN_ICON = "folder"
+QUEST_STAGES = (("open", "Open"), ("active", "Active"), ("done", "Done"), ("failed", "Failed"))
 LINK_KINDS = ("pc", "monster", "map", "note", "spell", "item", "feat", "rule", "trap", "table", "lore")
 
 

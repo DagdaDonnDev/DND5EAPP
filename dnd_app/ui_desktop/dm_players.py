@@ -110,6 +110,7 @@ class Snapshot:
             hp = (rec or {}).get("hp", 1)
             self.order.append({"name": name if known else "?", "now": ident == self.turn,
                                "ally": e.get("kind") == "ally", "pc": e.get("kind") == "pc",
+                               "key": e.get("key"), "piece": e.get("piece", "pawn"), "known": known,
                                "down": known and hp <= 0,
                                "bloodied": known and bool(mx) and 0 < hp <= mx // 2})
 
@@ -332,13 +333,17 @@ class PlayersWindow(QWidget):
         self.banner = QLabel(""); self.banner.setObjectName("dmPlayersBanner")
         self.banner.setStyleSheet(f"color:{GOLD};font-size:22px;font-weight:800;")
         tl.addWidget(self.banner)
-        # the initiative order: as much of it as fits (it never widens the window)
-        holder = QWidget(); holder.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.strip = QHBoxLayout(holder); self.strip.setContentsMargins(0, 0, 0, 0); self.strip.setSpacing(6)
-        tl.addWidget(holder, 1)
+        tl.addStretch(1)
         lay.addWidget(top)
         self.canvas = ViewCanvas(link, self)
         lay.addWidget(self.canvas, 1)
+        # the turn order, on the right over the map (the DM picks how much: off, names, names and bloodied)
+        self.order_panel = QWidget(self.canvas); self.order_panel.setObjectName("dmPlayersOrder")
+        self.order_panel.setStyleSheet("QWidget#dmPlayersOrder{background:#f0161922;border:1px solid #50556d;"
+                                       "border-radius:12px;} QLabel{background:transparent;border:none;}")
+        self.order_lay = QVBoxLayout(self.order_panel); self.order_lay.setContentsMargins(0, 0, 0, 6)
+        self.order_lay.setSpacing(0)
+        self.order_panel.hide()
         self.view3d = None
         QShortcut(QKeySequence("F11"), self, self.toggle_full)
         QShortcut(QKeySequence("Escape"), self, lambda: self.isFullScreen() and self.showNormal())
@@ -363,28 +368,91 @@ class PlayersWindow(QWidget):
     def show_snapshot(self, snap, refit=False):
         self.banner.setText(snap.turn_name())
         self.banner.setVisible(bool(snap.turn_name()))
-        while self.strip.count():
-            it = self.strip.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
-        if snap.round:
-            # whoever's turn it is first, then who's next
-            i = next((n for n, o in enumerate(snap.order) if o["now"]), 0)
-            for o in snap.order[i:] + snap.order[:i]:
-                col = "#37b24d" if o["ally"] else ("#4dabf7" if o["pc"] else "#e03131")
-                extra = " · Down" if o["down"] else (" · Bloodied" if o["bloodied"] else "")
-                chip = QLabel(o["name"] + extra)
-                chip.setStyleSheet(f"background:{'#3a2f0b' if o['now'] else '#1a1f27'};"
-                                   f"border:2px solid {GOLD if o['now'] else col};border-radius:14px;"
-                                   f"color:{INK};font-size:15px;font-weight:700;padding:3px 12px;")
-                self.strip.addWidget(chip)
-        self.strip.addStretch(1)
+        self._fill_order(snap)
         if refit or not self.canvas._fitted:
             self.canvas._fitted = True
             QTimer.singleShot(0, self.canvas.fit)
         self.canvas.update()
         if self.link.three_d:
             self.set_3d(True)
+
+    def _fill_order(self, snap):
+        """The turn order: whoever's turn it is first, each with their piece or
+        portrait; those they haven't seen aren't listed."""
+        from dnd_app.ui_desktop.dm_screen import PieceIcon
+        from dnd_app.ui_desktop.portrait import PortraitView
+        while self.order_lay.count():
+            it = self.order_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        mode = getattr(self.link, "turn_mode", "bloodied")
+        if mode == "off" or not snap.round:
+            self.order_panel.hide()
+            return
+        head = QWidget(); hl = QHBoxLayout(head); hl.setContentsMargins(14, 10, 14, 10)
+        t = QLabel("TURN ORDER"); t.setStyleSheet(f"color:{GOLD};font-size:15px;font-weight:800;")
+        hl.addWidget(t); hl.addStretch(1)
+        r = QLabel(f"Round {snap.round}"); r.setStyleSheet("color:#a8a4c8;font-size:13px;")
+        hl.addWidget(r)
+        head.setStyleSheet("border-bottom:1px solid #2e3346;")
+        self.order_lay.addWidget(head)
+        i = next((n for n, o in enumerate(snap.order) if o["now"]), 0)
+        rows = [o for o in snap.order[i:] + snap.order[:i] if o["known"]]
+        room = max(3, (self.canvas.height() - 120) // 48)
+        screen = self.link.page.screen
+        for n, o in enumerate(rows[:room]):
+            w = QWidget(); w.setObjectName("dmOrderRow")
+            w.setStyleSheet("QWidget#dmOrderRow{" + ("background:#22f2cb5e;border-left:3px solid #f2cb5e;"
+                                                     if o["now"] else "border-bottom:1px solid #22263a;") + "}")
+            rl = QHBoxLayout(w); rl.setContentsMargins(12, 6, 12, 6); rl.setSpacing(10)
+            if o["pc"]:
+                rl.addWidget(PortraitView(screen._char(o["key"]) or {"name": o["name"]}, 30))
+            else:
+                rl.addWidget(PieceIcon(o["piece"], o["ally"], 30))
+            nm = QLabel(o["name"])
+            nm.setStyleSheet(f"color:{GOLD if o['now'] else ('#868e96' if o['down'] else INK)};"
+                             f"font-size:{17 if o['now'] else 15}px;font-weight:{800 if o['now'] else 600};")
+            rl.addWidget(nm, 1)
+            tag = ("NOW", "#f2cb5e", "#1a1400") if o["now"] else ("NEXT", "#2e3346", INK) if n == 1 else None
+            if mode == "bloodied" and not o["pc"]:
+                if o["down"]:
+                    tag = tag if o["now"] else ("DOWN", "#495057", INK)
+                elif o["bloodied"] and not o["now"]:
+                    tag = ("BLOODIED", "#33ff6b6b", "#ff8787")
+            if tag:
+                lb = QLabel(tag[0])
+                lb.setStyleSheet(f"background:{tag[1]};color:{tag[2]};font-size:11px;font-weight:800;"
+                                 f"border-radius:6px;padding:2px 7px;")
+                rl.addWidget(lb)
+            self.order_lay.addWidget(w)
+        if len(rows) > room:
+            more = QLabel(f"+ {len(rows) - room} more"); more.setStyleSheet("color:#a8a4c8;font-size:13px;padding:6px 14px;")
+            self.order_lay.addWidget(more)
+        self.order_panel.setFixedWidth(330)
+        self.order_panel.show()
+        self._order_h = self.canvas.height()
+        QTimer.singleShot(0, self._settle_order)
+
+    def _settle_order(self):
+        self.order_lay.activate()
+        self.order_panel.setFixedHeight(self.order_lay.sizeHint().height())
+        self._move_order()
+
+    def _move_order(self):
+        if self.order_panel.isVisible():
+            self.order_panel.move(self.canvas.width() - self.order_panel.width() - 14, 14)
+            self.order_panel.raise_()
+
+    def _place_order(self):
+        snap = self.link.snap
+        if snap is not None and self.order_panel.isVisible() and self.canvas.height() != getattr(self, "_order_h", 0):
+            self._fill_order(snap)          # as many rows as now fit
+        else:
+            self._move_order()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        QTimer.singleShot(0, self._place_order)
 
     def lost_3d(self):
         """3D stopped working here (map_3d): their map goes back to 2D."""
@@ -463,6 +531,7 @@ class PlayersLink:
         self.live = False
         self.eyes = None             # a character's key, or None for the whole party
         self.follow = False          # the camera goes to whoever's turn it is
+        self.turn_mode = page.screen.state.get("turn_mode", "bloodied")   # the turn order on their screen
         self.preview = False         # the players' fog over the DM's map
         self.three_d = False         # their map in 3D
         self.pings = []

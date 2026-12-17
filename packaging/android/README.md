@@ -265,7 +265,7 @@ the slow path.
 
 ### Permissions
 
-Saves go to the shared Documents/MIMIC Characters folder (or a folder
+Saves go to the shared Documents/MIMIC/Characters folder (or a folder
 picked in Settings, inside Documents or Download), falling back to the
 app's private folder if shared storage can't be written. Sharing a
 character goes through the system pickers — **Import…** reads a file from

@@ -26,7 +26,8 @@ from . import dm_map as M
 
 LEVELS = {"grey": 1, "dim": 2, "bright": 3}
 AMBIENT = ("bright", "dim", "dark")
-AMBIENT_NAMES = {"bright": "Daylight", "dim": "Dim light", "dark": "Darkness"}
+AMBIENT_NAMES = {"bright": "Day: bright light", "dim": "Dusk: dim light", "dark": "Night: darkness"}
+AMBIENT_SHORT = {"bright": "Day", "dim": "Dusk", "dark": "Night"}
 
 # (name, bright ft, dim ft beyond it), dimmest first
 LIGHTS = (

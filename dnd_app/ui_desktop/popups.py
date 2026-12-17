@@ -155,8 +155,9 @@ class Popup(QDialog):
     # where it opens: beside the pointer, wholly on the screen
     def place(self):
         self.setMaximumWidth(10_000)
-        self.card.setMinimumWidth(340)
-        self.card.setMaximumWidth(500)
+        wide = getattr(self, "wide", 0)          # a pop-up with a table in it: wider
+        self.card.setMinimumWidth(wide or 340)
+        self.card.setMaximumWidth(wide or 500)
         cursor = QCursor.pos()
         screen = QGuiApplication.screenAt(cursor)
         win = self._anchor_win

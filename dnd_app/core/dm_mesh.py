@@ -505,6 +505,18 @@ def _area_volume(glass, a, cells_y=0.0):
         glass.prism(outline, 0, height, col, bottom=False)
 
 
+def _wall_volume(glass, m, a):
+    """A wall of fire: a sheet a foot thick and 20 ft high along its path."""
+    col = rgba(a.get("colour") or "#e8590c", 0.5 if M.area_opaque(a) else 0.22)
+    t = 0.5 * FT                                    # (half a foot each side)
+    height = 20 * FT
+    for x0, y0, x1, y1, _nx, _ny in M.wall_path(m, a):
+        ln = math.hypot(x1 - x0, y1 - y0) or 1.0
+        vx, vy = -(y1 - y0) / ln * t, (x1 - x0) / ln * t
+        rect = [(x0 + vx, y0 + vy), (x1 + vx, y1 + vy), (x1 - vx, y1 - vy), (x0 - vx, y0 - vy)]
+        glass.prism(rect if _clockwise(rect) else rect[::-1], 0, height, col, bottom=False)
+
+
 def _tiles(glass, cells, colour, alpha, y=0.03):
     col = rgba(colour, alpha)
     for x, z in cells:
@@ -615,7 +627,14 @@ def build(m, fid, *, area_cells=None, seen=None, known=None, shown=None, low_wal
             if not cells:
                 continue                    # (all of it where they've never been)
         _tiles(glass, cells, a.get("colour") or "#e8590c", 0.35, 0.02)
-        _area_volume(glass, a)
+        hot = M.hot_cells(m, a, area_cells(a) if area_cells else None)    # (a wall of fire's hot side)
+        if known is not None:
+            hot = {c for c in hot if c in known}
+        _tiles(glass, hot, a.get("colour") or "#e8590c", 0.16, 0.02)
+        if a.get("name") in M.WALL_SPELLS and a["shape"] in M.WALL_SHAPES:
+            _wall_volume(glass, m, a)
+        else:
+            _area_volume(glass, a)
     for mk in m.get("marks", []):
         if mk.get("floor") != fid or (not dm and mk.get("who") != "all"):
             continue

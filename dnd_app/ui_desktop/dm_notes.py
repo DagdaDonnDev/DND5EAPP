@@ -105,6 +105,15 @@ class NotesPage(QWidget):
         head = QHBoxLayout(); head.setSpacing(8)
         self._sec_icon = QLabel(); head.addWidget(self._sec_icon)
         self._sec_name = _h("", GOLD2, FS_HEAD, True, wrap=False); head.addWidget(self._sec_name, 1)
+        # quests: as a list, or as a board by where they stand
+        self._view_btns = {}
+        for key, text in (("list", "List"), ("board", "Board")):
+            b = _btn(text, TEAL, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
+            b.setCheckable(True); b.setObjectName(f"notesView_{key}")
+            b.setStyleSheet(b.styleSheet() + f"QPushButton:checked{{background:{TEAL};color:{on_fill(TEAL)};}}")
+            b.clicked.connect(lambda _c=False, k=key: self.set_board(k == "board"))
+            head.addWidget(b); self._view_btns[key] = b
+        self._board_on = True
         new = _btn("New note", GOLD, variant="cta", height=32, min_height0=True, font_size=FS_SMALL,
                    text_color=GOLD2, hover_text=on_fill(GOLD))
         _icons.set_button_icon(new, "plus", 14); new.setObjectName("notesNew")
@@ -137,6 +146,10 @@ class NotesPage(QWidget):
         self._list.currentItemChanged.connect(self._picked)
         ml.addWidget(self._list, 1)
         root.addWidget(mid)
+        self._mid = mid
+        from dnd_app.ui_desktop.dm_quests import QuestBoard
+        self.board = QuestBoard(self)
+        self.board.hide()
 
         # ── the note ──────────────────────────────────────────────────────
         right = QWidget(); right.setObjectName("notesEditor")
@@ -160,6 +173,22 @@ class NotesPage(QWidget):
         top.addWidget(rm)
         rl.addLayout(top)
         self._meta = _h("", TEXT2, FS_SMALL, wrap=False); rl.addWidget(self._meta)
+        # a quest's stage and reward
+        from PySide6.QtWidgets import QComboBox
+        self._quest_row = QWidget()
+        qr = QHBoxLayout(self._quest_row); qr.setContentsMargins(0, 0, 0, 0); qr.setSpacing(8)
+        qr.addWidget(_h("Where it stands", TEXT2, FS_SMALL, True, wrap=False))
+        self._stage = QComboBox(); self._stage.setAccessibleName("Where the quest stands"); self._stage.setFixedHeight(32)
+        for k, name in N.QUEST_STAGES:
+            self._stage.addItem(name, k)
+        self._stage.activated.connect(lambda _i: self._set_quest("stage", self._stage.currentData()))
+        qr.addWidget(self._stage)
+        qr.addWidget(_h("Reward", TEXT2, FS_SMALL, True, wrap=False))
+        self._reward = QLineEdit(); self._reward.setPlaceholderText("200 gp, a favour…"); self._reward.setFixedHeight(32)
+        self._reward.setAccessibleName("Reward")
+        self._reward.editingFinished.connect(lambda: self._set_quest("reward", self._reward.text().strip()))
+        qr.addWidget(self._reward, 1)
+        rl.addWidget(self._quest_row)
         self._links = QHBoxLayout(); self._links.setSpacing(6)
         rl.addLayout(self._links)
         self._body = QPlainTextEdit(); self._body.setObjectName("noteBody")
@@ -176,6 +205,8 @@ class NotesPage(QWidget):
         self._editor = [self._title, self._star, rm, self._meta, self._body]
         self._rm = rm
         root.addWidget(right, 1)
+        self._right = right
+        root.addWidget(self.board, 1)
 
         from PySide6.QtGui import QKeySequence, QShortcut
         QShortcut(QKeySequence("Ctrl+N"), self, self.new_note)
@@ -188,6 +219,27 @@ class NotesPage(QWidget):
         self._fill_list()
         self._fill_note()
         self.session_changed()
+        self._show_board()
+
+    def set_board(self, on):
+        self._board_on = bool(on)
+        self._show_board()
+
+    def _show_board(self):
+        quests = self.sid == "quests" and not self._find.text().strip()
+        on = quests and self._board_on
+        for k, b in self._view_btns.items():
+            b.setVisible(quests); b.setChecked((k == "board") == on)
+        self.board.setVisible(on)
+        self._right.setVisible(not on)
+        self._mid.setVisible(not on)
+        if on:
+            self.board.refresh()
+
+    def _set_quest(self, key, value):
+        n = N.note(self.state, self.nid) if self.nid else None
+        if n is not None and N.edit_note(n, **{key: value}):
+            self.screen._save(); self._fill_list()
 
     def session_changed(self):
         self.session_lbl.setText(f"This is session {self.state.get('session', 1)}: a new note here is named for it.")
@@ -247,6 +299,7 @@ class NotesPage(QWidget):
         n = N.note(self.state, self.nid) if self.nid else None
         for w in self._editor:
             w.setVisible(n is not None)
+        self._quest_row.setVisible(False)
         self._empty.setVisible(n is None)
         self._clear(self._links)
         if n is None:
@@ -257,6 +310,11 @@ class NotesPage(QWidget):
         if self._body.toPlainText() != n.get("body", ""):
             self._body.blockSignals(True); self._body.setPlainText(n.get("body", "")); self._body.blockSignals(False)
         self._star.setChecked(bool(n.get("star")))
+        quest = n.get("section") == "quests"
+        self._quest_row.setVisible(quest)
+        if quest:
+            self._stage.setCurrentIndex(max(0, self._stage.findData(n.get("stage", "open"))))
+            self._reward.setText(n.get("reward", ""))
         _icons.set_button_icon(self._star, "star_solid" if n.get("star") else "star", 16)
         sec = (N.section(self.state, n["section"]) or {}).get("name", "")
         self._meta.setText(f"{sec} · made {N.when(n.get('made'))} · session {n.get('session', 1)} · saved as you type")

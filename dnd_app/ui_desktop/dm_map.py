@@ -310,6 +310,25 @@ class Board:
             self._areas[a["id"]] = hit
         return hit[1]
 
+    def wall_path(self, m, a):
+        key = json.dumps(a, sort_keys=True) + json.dumps(m["edges"].get(a.get("floor", ""), {}), sort_keys=True)
+        hit = self._areas.get(("path", a["id"]))
+        if hit is None or hit[0] != key:
+            hit = (key, M.wall_path(m, a))
+            self._areas[("path", a["id"])] = hit
+        return hit[1]
+
+    def hot_cells(self, m, a):
+        """A wall of fire's hot side: the squares within 10 ft of the side its caster picked."""
+        if a.get("shape") not in M.WALL_SHAPES or a.get("name") not in M.WALL_SPELLS:
+            return set()
+        key = json.dumps(a, sort_keys=True) + json.dumps(m["edges"].get(a.get("floor", ""), {}), sort_keys=True)
+        hit = self._areas.get(("hot", a["id"]))
+        if hit is None or hit[0] != key:
+            hit = (key, M.hot_cells(m, a, self.area_cells(m, a)))
+            self._areas[("hot", a["id"])] = hit
+        return hit[1]
+
     def picture(self, char):
         from dnd_app.core import portrait as P
         if not P.has_picture(char):
@@ -361,6 +380,8 @@ class Board:
                 self._area(p, view, m, a, ("area", a["id"]) in ctx["sel"])
         self._edges(p, view, m, fid, sel=ctx["sel"])
         self._lines(p, view, m, fid, ctx["sel"], pic)
+        if ctx.get("lights"):
+            self._night(p, view, m, fid)          # the DM's map at dusk or night: what's lit shows
         if ctx.get("dark_fill"):
             self._dark(p, view, m, fid, ctx["dark_fill"])
         marks = ctx.get("marks", "all")
@@ -808,6 +829,35 @@ class Board:
             self._areas[("dark", fid)] = hit
         return hit[1]
 
+    def _night(self, p, view, m, fid):
+        """Dusk or night on this floor, as a veil over the DM's map: clear
+        where a light reaches brightly, lighter where it's dim."""
+        from dnd_app.core import dm_vision as V
+        amb = V.floor_light(m, fid)
+        if amb == "bright":
+            return
+        key = json.dumps([amb, m["w"], m["h"], V.map_lights(m, fid), m["edges"].get(fid, {}),
+                          m.get("lines", {}).get(fid, [])], sort_keys=True, default=str)
+        cache = self.__dict__.setdefault("_night_cache", {})
+        hit = cache.get(fid)
+        if hit is None or hit[0] != key:
+            levels = V.light_levels(m, fid, V.map_lights(m, fid))
+            full = QPainterPath(); full.addRect(QRectF(-REACH, -REACH, m["w"] + 2 * REACH, m["h"] + 2 * REACH))
+            bright, dim = QPainterPath(), QPainterPath()
+            for (x, y), lv in levels.items():
+                (bright if lv == "bright" else dim).addRect(QRectF(x, y, 1, 1))
+            bright = bright.simplified(); dim = dim.simplified()
+            veil = full.subtracted(bright).subtracted(dim) if amb == "dark" else full.subtracted(bright)
+            hit = (key, veil, dim if amb == "dark" else QPainterPath())
+            cache[fid] = hit
+        _k, veil, half = hit
+        p.save(); p.setPen(Qt.NoPen)
+        p.scale(view.scale, view.scale)
+        p.setBrush(QColor(6, 8, 24, 150 if amb == "dark" else 80)); p.drawPath(veil)
+        if not half.isEmpty():
+            p.setBrush(QColor(6, 8, 24, 75)); p.drawPath(half)
+        p.restore()
+
     def _dark(self, p, view, m, fid, alphas):
         """Darkness over the squares it fills: (magical, deep shadow) alpha."""
         p.save(); p.setPen(Qt.NoPen)
@@ -949,11 +999,29 @@ class Board:
         p.setPen(Qt.NoPen); p.setBrush(fill)
         for x, y in self.area_cells(m, a):
             p.drawRect(QRectF(view.to_s(x, y), view.to_s(x + 1, y + 1)))
-        poly = QPolygonF([view.to_s(x, y) for x, y in M.area_outline(a)])
         edge = QColor(col); edge.setAlpha(255)
-        pen = QPen(QColor(SELECT) if chosen else edge, 2.4 if chosen else 1.6, Qt.DashLine)
-        p.setPen(pen); p.setBrush(Qt.NoBrush)
-        p.drawPolygon(poly)
+        wall = a.get("name") in M.WALL_SPELLS and a["shape"] in M.WALL_SHAPES
+        if wall:
+            # a wall of fire: its squares, its hot side's (fainter), and the
+            # wall itself a foot thick, a thin glow on its hot side
+            warm = QColor(col); warm.setAlpha(44); p.setBrush(warm)
+            for x, y in self.hot_cells(m, a):
+                p.drawRect(QRectF(view.to_s(x, y), view.to_s(x + 1, y + 1)))
+            path = self.wall_path(m, a)
+            glow = QColor(col); glow.setAlpha(150)
+            gp = QPen(glow, max(1.5, s * 0.06)); gp.setCapStyle(Qt.FlatCap)
+            p.setPen(gp)
+            for x0, y0, x1, y1, nx, ny in path:
+                p.drawLine(view.to_s(x0 + nx * .14, y0 + ny * .14), view.to_s(x1 + nx * .14, y1 + ny * .14))
+            wp = QPen(QColor(SELECT) if chosen else edge, max(2.5, s * 0.1)); wp.setCapStyle(Qt.RoundCap)
+            p.setPen(wp)
+            for x0, y0, x1, y1, _nx, _ny in path:
+                p.drawLine(view.to_s(x0, y0), view.to_s(x1, y1))
+        else:
+            poly = QPolygonF([view.to_s(x, y) for x, y in M.area_outline(a)])
+            pen = QPen(QColor(SELECT) if chosen else edge, 2.4 if chosen else 1.6, Qt.DashLine)
+            p.setPen(pen); p.setBrush(Qt.NoBrush)
+            p.drawPolygon(poly)
         o = view.to_s(a["x"], a["y"])
         p.setPen(QPen(QColor("#000000"), 1)); p.setBrush(edge)
         p.drawEllipse(o, max(3.0, s * 0.12), max(3.0, s * 0.12))
@@ -962,7 +1030,7 @@ class Board:
             fm = QFontMetricsF(f)
             txt = a.get("name") or "Area"
             tw = fm.horizontalAdvance(txt) + 8
-            if a["shape"] in ("sphere", "cylinder"):
+            if a["shape"] in ("sphere", "cylinder", "ring"):
                 at = o                          # (over its middle, which is its point of origin)
                 box = QRectF(o.x() - tw / 2, o.y() - s * 0.2 - fm.height() - 2, tw, fm.height() + 2)
             else:
@@ -1583,7 +1651,7 @@ class MapCanvas(QWidget):
         if self._pan is not None:
             start, ox, oy, moved, btn = self._pan
             dpos = pos - start
-            if moved or dpos.manhattanLength() > 4:
+            if moved or dpos.manhattanLength() > 8:
                 self.ox, self.oy = ox + dpos.x(), oy + dpos.y()
                 self._pan = (start, ox, oy, True, btn)
                 self.setCursor(Qt.ClosedHandCursor)
@@ -1676,6 +1744,7 @@ class MapCanvas(QWidget):
             if d["moved"]:
                 if d.get("region"):
                     page.move_region(d["region"], *d["delta"])
+                page.climb_after_move(d["orig_xy"])
                 page.changed()
         elif k == "band":
             x0, y0 = min(d["start"][0], ux), min(d["start"][1], uy)
@@ -1702,7 +1771,7 @@ class MapCanvas(QWidget):
                 page.add_wall(d["start"], c)
                 self._chain = M.snap_line(*d["start"], *c)
         elif k == "area":
-            page.add_area(page.area_preview(d["origin"], (ux, uy)))
+            page.add_area(page.area_preview(d["origin"], (ux, uy)), ask_saves=True)
         self.update()
 
     def mouseDoubleClickEvent(self, e):
@@ -1753,6 +1822,13 @@ class MapCanvas(QWidget):
                     a.setCheckable(True); a.setChecked(pc.get("size") == z)
             if kind == "edge" and page.map()["edges"][page.fid()].get(i) in ("door", "open"):
                 menu.addAction("Open or close the door", lambda: page.toggle_open(i))
+            if kind == "piece":
+                pc = page.find("piece", i)
+                way = M.stairs_for(page.map(), pc) if pc else None
+                if way:
+                    menu.addAction(f"{'Up' if way[2] == 'up' else 'Down'} the stairs to "
+                                   f"{M.floor_name(page.map(), way[1])}", lambda: page.take_stairs(i))
+                menu.addAction("Through its eyes", lambda: page.set_eyes(None if page.eyes_id == i else i))
             menu.addAction("Copy", page.copy)
             menu.addAction("Duplicate", page.duplicate)
             menu.addSeparator()
@@ -2161,6 +2237,8 @@ class MapPage(QWidget):
         and refresh what shows it."""
         m = self.map()
         if m:
+            for a in m["areas"]:
+                M.wall_clipped(m, a)      # (moved, a wall of fire still stops at a wall in its way)
             dx, dy = M.grow_to_fit(m)
             if dx or dy:
                 self.canvas.moved_by(dx, dy)
@@ -2364,11 +2442,48 @@ class MapPage(QWidget):
         eyes = QWidget(); el = QVBoxLayout(eyes); el.setContentsMargins(6, 2, 6, 0); el.setSpacing(2)
         el.addWidget(_h("WHOSE EYES", TEXT3, FS_TINY, True, wrap=False))
         self._rw["eyes"] = QComboBox(); self._rw["eyes"].setAccessibleName("Whose eyes the players see through")
-        self._rw["eyes"].setFixedWidth(170)
+        self._rw["eyes"].setFixedWidth(200)
         self._rw["eyes"].activated.connect(lambda _i: (setattr(link, "eyes", self._rw["eyes"].currentData()),
                                                        link.publish()))
-        el.addWidget(self._rw["eyes"]); el.addStretch(1)
+        el.addWidget(self._rw["eyes"])
+        el.addWidget(_h("TURN ORDER ON THEIR SCREEN", TEXT3, FS_TINY, True, wrap=False))
+        self._rw["order"] = QComboBox(); self._rw["order"].setAccessibleName("The turn order on their screen")
+        for text, k in (("Off", "off"), ("Names", "names"), ("Names, and bloodied", "bloodied")):
+            self._rw["order"].addItem(text, k)
+        self._rw["order"].setFixedWidth(200)
+        self._rw["order"].activated.connect(lambda _i: self._turn_mode(self._rw["order"].currentData()))
+        el.addWidget(self._rw["order"]); el.addStretch(1)
+        # the time of day on this floor, and whose eyes to see through
+        from dnd_app.core import dm_vision as V
+        tod = QWidget(); tl2 = QVBoxLayout(tod); tl2.setContentsMargins(6, 4, 6, 0); tl2.setSpacing(4)
+        row = QHBoxLayout(); row.setSpacing(4)
+        self._rw["time"] = {}
+        for k in V.AMBIENT:
+            b = QPushButton(V.AMBIENT_SHORT[k]); b.setCheckable(True); b.setCursor(Qt.PointingHandCursor)
+            b.setObjectName(f"dmTime_{k}"); b.setAccessibleName(V.AMBIENT_NAMES[k])
+            b.setToolTip(V.AMBIENT_NAMES[k] + " on this floor (lights and darkvision work from it)")
+            b.setFixedHeight(28)
+            b.setStyleSheet(f"QPushButton{{background:{SURF2};border:1px solid {BORDER2};border-radius:14px;color:{TEXT2};"
+                            f"font-size:{FS_SMALL}px;font-weight:700;padding:0 12px;min-height:28px;max-height:28px;}}"
+                            f"QPushButton:checked{{background:{qa(GOLD, 0x33)};border-color:{GOLD};color:{GOLD2};}}")
+            b.clicked.connect(lambda _c=False, k=k: self._set_key(self.floor(), "light", k))
+            row.addWidget(b); self._rw["time"][k] = b
+        tl2.addLayout(row); tl2.addStretch(1)
+
+        def eyes_menu():
+            menu = QMenu(self)
+            a = menu.addAction("The whole map"); a.setCheckable(True); a.setChecked(not self.eyes_id)
+            a.triggered.connect(lambda: self.set_eyes(None))
+            menu.addSeparator()
+            for pc in self.map()["pieces"]:
+                if pc.get("floor") == self.fid():
+                    a = menu.addAction(self.record(pc)[2]); a.setCheckable(True); a.setChecked(self.eyes_id == pc["id"])
+                    a.triggered.connect(lambda _c=False, i=pc["id"]: self.set_eyes(i))
+            return menu
         rb.add_tab("View", [
+            R.Group("Time of day", extra=[tod]),
+            R.Group("Through their eyes", [act("Whose eyes", "eye", None, "", "See the map as one of them does "
+                                              "(or right-click them on the map)", menu=eyes_menu)]),
             R.Group("My view", extra=[checks(
                 ("grid", "Show the grid", "Hide it for a picture that has its own grid", self._set_grid),
                 ("low", "Low walls (3D)", "In 3D, walls cut down low so you see over them", self._toggle_low_walls))]),
@@ -2430,7 +2545,7 @@ class MapPage(QWidget):
             self._tool_btns.setdefault(it.tool, []).extend(it.buttons)
         # the ribbon's boxes: a small button's height, not a form's
         for w in self._rw.values():
-            if not isinstance(w, QCheckBox):
+            if isinstance(w, QWidget) and not isinstance(w, QCheckBox):
                 w.setFixedHeight(28)
                 w.setStyleSheet(w.styleSheet() + "min-height:26px;max-height:28px;padding-top:0;padding-bottom:0;")
         self._find.setStyleSheet("QLineEdit{min-height:28px;max-height:30px;padding-top:0;padding-bottom:0;}")
@@ -2494,6 +2609,14 @@ class MapPage(QWidget):
                 return
         self._find.setStyleSheet(f"QLineEdit{{border-color:{CRIMSON};min-height:28px;max-height:30px;"
                                  f"padding-top:0;padding-bottom:0;}}")
+
+    def _turn_mode(self, mode):
+        link = self.players
+        link.turn_mode = mode
+        self.screen.state["turn_mode"] = mode
+        self.screen._save()
+        if link.window is not None and link.snap is not None:
+            link.window.show_snapshot(link.snap)
 
     def _toggle_preview(self):
         self.players.preview = not self.players.preview
@@ -2601,7 +2724,11 @@ class MapPage(QWidget):
                 rw["eyes"].addItem(st["name"], key)
             rw["eyes"].setCurrentIndex(max(0, rw["eyes"].findData(link.eyes)))
         put(rw["eyes"], eyes)
+        put(rw["order"], lambda: rw["order"].setCurrentIndex(max(0, rw["order"].findData(
+            getattr(link, "turn_mode", "bloodied")))))
         put(rw["light"], lambda: rw["light"].setCurrentIndex(max(0, rw["light"].findData(V.floor_light(m, self.fid())))))
+        for k, b in rw["time"].items():
+            b.setChecked(V.floor_light(m, self.fid()) == k)
         img, size = self.floor_image(), self.picture_size()
         has = bool(img) and size is not None
         for w in (rw["across"], rw["strength"]):
@@ -3119,8 +3246,7 @@ class MapPage(QWidget):
         from dnd_app.ui_desktop.popups import Tell
         m = self.map()
         safe = "".join(c for c in m["name"] if c.isalnum() or c in " -_").strip() or "Map"
-        path, _f = QFileDialog.getSaveFileName(self, "Save this map", os.path.join(os.path.expanduser("~"),
-                                               safe + dm.MAP_EXT), f"Maps (*{dm.MAP_EXT})")
+        path, _f = QFileDialog.getSaveFileName(self, "Save this map", os.path.join(dm.dm_dir(), safe + dm.MAP_EXT), f"Maps (*{dm.MAP_EXT})")
         if not path:
             return
         if not path.endswith(dm.MAP_EXT):
@@ -3139,7 +3265,7 @@ class MapPage(QWidget):
         import os
         from PySide6.QtWidgets import QFileDialog
         from dnd_app.ui_desktop.popups import Tell
-        path, _f = QFileDialog.getOpenFileName(self, "Import a map", os.path.expanduser("~"),
+        path, _f = QFileDialog.getOpenFileName(self, "Import a map", dm.dm_dir(),
                                                f"Maps (*{dm.MAP_EXT})")
         if not path:
             return
@@ -3506,7 +3632,8 @@ class MapPage(QWidget):
         if a["shape"] == "line" and caster is None and name not in M.FROM_CASTER and math.hypot(dx, dy) > 0.3:
             # a wall (Wall of Fire): from where it's pressed to where it's let
             # go, in 5-ft steps, up to its size
-            a["size"] = max(5, min(a["size"], round(math.hypot(dx, dy)) * 5))
+            a["size"] = a["full"] = max(5, min(a["size"], round(math.hypot(dx, dy)) * 5))
+            M.wall_clipped(self.map(), a)         # (it stops at a wall in its way)
         if caster is not None:
             a["x"], a["y"] = M.caster_origin(caster, a["shape"], a["angle"])
             a["from"], a["follows"] = caster["id"], name in M.MOVES_WITH_CASTER
@@ -3967,11 +4094,49 @@ class MapPage(QWidget):
         self.sel, self._region = {("stairs", st["id"])}, None
         self.changed()
 
-    def add_area(self, a):
+    def add_area(self, a, ask_saves=False):
         self.push_undo()
         self.map()["areas"].append(a)
         self.sel, self._region = {("area", a["id"])}, None
         self.changed()
+        if ask_saves:
+            # a spell that calls for a save, put down on someone: their saves, straight away
+            from dnd_app.core import dm_combat as C
+            caught = M.pieces_in(self.map(), self.canvas.board.area_cells(self.map(), a), a.get("floor"))
+            if caught and C.spell_save(a.get("name", "")):
+                QTimer.singleShot(0, lambda: self.saves_for(a, caught))
+
+    def climb_after_move(self, orig_xy):
+        """Pieces moved onto the top step of stairs go to the floor they lead to (the view with them)."""
+        m = self.map()
+        went = {}
+        for kind, i in list(self.sel):
+            if kind != "piece" or i not in orig_xy:
+                continue
+            pc = self.find("piece", i)
+            hit = M.climbs(m, pc, orig_xy[i]) if pc else None
+            if hit:
+                pc["floor"] = hit[0]
+                went.setdefault(hit[0], []).append(i)
+        if len(went) == 1:
+            fid, ids = next(iter(went.items()))
+            self._fid = fid
+            self.sel, self._region = {("piece", i) for i in ids}, None
+
+    def take_stairs(self, pid):
+        pc = self.find("piece", pid)
+        way = M.stairs_for(self.map(), pc) if pc else None
+        if not way:
+            return
+        self.push_undo()
+        pc["floor"] = way[1]
+        self._fid = way[1]
+        self.sel, self._region = {("piece", pid)}, None
+        self.changed()
+
+    def saves_for(self, a, pieces):
+        from dnd_app.ui_desktop.dm_saves import open_saves
+        open_saves(self, a, pieces)
 
     def erase_at(self, ux, uy):
         m, fid = self.map(), self.fid()
@@ -4518,9 +4683,15 @@ class MapPage(QWidget):
         e = self.entry(pc.get("entry")) if pc.get("entry") else None
         sub = "Player character" if pc.get("pc") else (
             ("Ally" if e and e.get("kind") == "ally" else "Enemy") + (f" · {e['creature']}" if e and e.get("creature") else ""))
-        buttons = []
+        buttons = [("eye", "Through its eyes (or right-click it)", TEAL,
+                    lambda i=pc["id"]: self.set_eyes(None if self.eyes_id == i else i))]
+        way = M.stairs_for(self.map(), pc)
+        if way:
+            buttons.append(("arrow_up" if way[2] == "up" else "arrow_down",
+                            f"{'Up' if way[2] == 'up' else 'Down'} the stairs to {M.floor_name(self.map(), way[1])}",
+                            GOLD, lambda i=pc["id"]: self.take_stairs(i)))
         if e is not None and e.get("creature"):
-            buttons.append(("info", "Stat block", TEAL, lambda c=e["creature"]: self.screen._statblock(c)))
+            buttons.append(("info", "Its stat block (on the Party tab)", TEAL, lambda e=e: self.screen.show_creature(e)))
         buttons.append(self._remove_btn("Take off the map" if pc.get("pc") else "Remove from the fight"))
         self._head(lay, name, sub, buttons)
         if rec is not None:
@@ -4528,7 +4699,8 @@ class MapPage(QWidget):
             bar = HpBar(24); bar.set(rec.get("hp", 0), mx, rec.get("temp", 0))
             bar.clicked.connect(lambda i=pc["id"]: self.hp_popup_for(i))
             box.addWidget(bar)
-            box.addLayout(self.screen._conditions_row(rec, lambda i=pc["id"]: self.conds_popup_for(i)))
+            box.addLayout(self.screen._conditions_row(rec, lambda i=pc["id"]: self.conds_popup_for(i),
+                                                      pc.get("pc") or (e["id"] if e is not None else None)))
             lay.addLayout(box)
         bl = self._roll(lay, "piece", "ON THE MAP", TEAL2)
         if bl is not None:
@@ -4568,16 +4740,28 @@ class MapPage(QWidget):
                    [("pencil", "Rename", TEAL, lambda a=a: self._rename(a, "Area")), self._remove_btn()])
         bl = self._roll(lay, "shape", "SHAPE", TEAL2)
         if bl is not None:
-            items = [("Shape", self._combo([(M.SHAPE_NAMES[s], s) for s in M.SHAPES], a["shape"],
-                                           lambda v, a=a: self._set_area(a, "shape", v), "Shape")),
-                     ("Size", self._spin(5, 300, 5, " ft", a["size"], "Size", lambda v, a=a: self._set_area(a, "size", v)))]
+            wall = a.get("name") in M.WALL_SPELLS
+            shapes = M.WALL_SHAPES if wall else M.SHAPES       # (a wall of fire: a wall, or a ring)
+            ring = a["shape"] == "ring"
+            items = [("Shape", self._combo([(M.SHAPE_NAMES[s], s) for s in shapes], a["shape"],
+                                           lambda v, a=a: self._set_area_shape(a, v), "Shape")),
+                     ("Across" if ring else "Size",
+                      self._spin(5, M.RING_MAX_FT if ring else (60 if wall else 300), 5, " ft", a["size"], "Size",
+                                 lambda v, a=a: self._set_area(a, "size", v)))]
             if a["shape"] == "line":
-                items.append(("Width", self._spin(5, 60, 5, " ft", a.get("width", 5), "Width",
-                                                  lambda v, a=a: self._set_area(a, "width", v))))
-            if a["shape"] not in ("sphere", "cylinder"):
+                thin = a.get("name") in M.WALL_SPELLS          # (a wall of fire: a foot thick)
+                items.append(("Width" if not thin else "Thickness",
+                              self._spin(1 if thin else 5, 60, 1 if thin else 5, " ft", a.get("width", 5), "Width",
+                                         lambda v, a=a: self._set_area(a, "width", v))))
+            if a["shape"] not in ("sphere", "cylinder", "ring"):
                 ang = self._spin(0, 359, 5, "°", int(a.get("angle", 0)), "Aim", lambda v, a=a: self._set_area(a, "angle", v))
                 ang.setWrapping(True)
                 items.append(("Aim", ang))
+            if wall and a["shape"] in M.WALL_SHAPES:
+                sides = [(f"{M.hot_side_names(dict(a, hot=h))[0].capitalize()}" + ("" if ring else " side"), h)
+                         for h in (1, -1)]
+                items.append(("Hot side", self._combo(sides, -1 if a.get("hot", 1) < 0 else 1,
+                                                      lambda v, a=a: self._set_area(a, "hot", v), "Hot side")))
             if a["shape"] == "cube":
                 # (its point of origin can be anywhere on the face it starts from)
                 most = int(a["size"] // 2 // 5 * 5)
@@ -4585,6 +4769,11 @@ class MapPage(QWidget):
                                                            "Slide the cube along the face its point of origin is on",
                                                            lambda v, a=a: self._set_area(a, "shift", v))))
             self._grid2(bl, items)
+            if wall and a["shape"] == "line":
+                self._switch(bl, "Follow the grid", a.get("grid", True),
+                             lambda on, a=a: self._set_area(a, "grid", bool(on)),
+                             "On: the wall runs along the grid lines from corner to corner, stepping round "
+                             "where it goes slantwise, a square deep. Off: a straight line")
             caster = next((p for p in self.map()["pieces"] if p["id"] == a.get("from")), None)
             if caster is not None:
                 who = self.record(caster)[2]
@@ -4594,9 +4783,16 @@ class MapPage(QWidget):
         bl = self._roll(lay, "look", "LOOK", PURP2)
         if bl is not None:
             self._swatches(bl, M.AREA_COLOURS, a.get("colour"), lambda c, a=a: self._set_area(a, "colour", c))
-            self._check(bl, "Walls stop it", not a.get("through"), lambda on, a=a: self._set_area(a, "through", not on),
-                        "On for a spell that spreads from a point (Fireball); off for one put where the "
-                        "caster chooses (Wall of Fire, Web)")
+            if a.get("name") in M.WALL_SPELLS:
+                self._switch(bl, "Through walls", bool(a.get("through")),
+                             lambda on, a=a: self._set_area(a, "through", bool(on)),
+                             "Off: it stops at the first wall, closed door or window in its way. On: it's put "
+                             "down through them, its whole length")
+            else:
+                self._check(bl, "Walls stop it", not a.get("through"),
+                            lambda on, a=a: self._set_area(a, "through", not on),
+                            "On for a spell that spreads from a point (Fireball); off for one that fills a "
+                            "space where the caster chooses (Web, Moonbeam)")
             self._check(bl, "Blocks sight", M.area_opaque(a), lambda on, a=a: self._set_area(a, "opaque", bool(on)),
                         "Nobody sees through it (a wall of fire is opaque): on both maps, and for the players' fog")
             self._switch(bl, "Players", not a.get("hidden"), lambda on, a=a: self._set_area(a, "hidden", not on),
@@ -4608,6 +4804,10 @@ class MapPage(QWidget):
             if caught:
                 bl.addWidget(_h(", ".join(self.record(p)[2] for p in caught), TEXT, FS_SMALL))
                 r = QHBoxLayout(); r.setSpacing(6)
+                b = _btn("Saves and damage…", CRIMSON, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
+                b.setObjectName("dmAreaSaves")
+                b.setToolTip("Each one's save (rolled, or typed from the table) against your DC, then the damage")
+                b.clicked.connect(lambda _c=False, a=a, c=caught: self.saves_for(a, c)); r.addWidget(b)
                 b = _btn("Damage or heal…", AMBER, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
                 b.clicked.connect(lambda _c=False, c=caught: self._hp_many(c)); r.addWidget(b)
                 b = _btn("Select them", TEAL, variant="chip", height=32, min_height0=True, font_size=FS_SMALL)
@@ -4616,6 +4816,13 @@ class MapPage(QWidget):
                 bl.addLayout(r)
             else:
                 bl.addWidget(_h("No one is in it.", TEXT2, FS_SMALL))
+            hot = self.canvas.board.hot_cells(self.map(), a)
+            if hot:
+                near = [p for p in M.pieces_in(self.map(), hot, a.get("floor")) if p not in caught]
+                side = M.hot_side_names(a)[0]
+                bl.addWidget(_h(f"Within {M.HOT_FT} ft of the hot ({side}) side, burnt at the end of their turn: "
+                                + (", ".join(self.record(p)[2] for p in near) if near else "no one"),
+                                TEXT2, FS_SMALL))
         self._caster_path(lay, a)
         self._help(lay, "Drag its dot to move it. R turns it.")
         self._status(lay, f"{len(cells)} squares")
@@ -4631,7 +4838,7 @@ class MapPage(QWidget):
         """For a spell put where its caster chooses (a wall, a web): can the
         one whose turn it is reach where it goes? Total cover in the way
         means no (the DM's call round corners, so it only says)."""
-        if not a.get("through"):
+        if not a.get("through") and a.get("name") not in M.WALL_SPELLS:
             return
         pc = self._turn_piece()
         if pc is None or pc.get("floor") != a.get("floor"):
@@ -4654,11 +4861,35 @@ class MapPage(QWidget):
             self._status(lay, f"{who} (whose turn it is) has a clear path to "
                               f"{'both ends' if len(paths) == 2 else 'it'} ({feet} ft away).", TEAL2)
 
+    def _set_area_shape(self, a, shape):
+        """A spell area's shape; a wall of fire made a ring goes round where the wall's middle was."""
+        if a.get("shape") == shape:
+            return
+        if a.get("name") in M.WALL_SPELLS and shape == "ring":
+            (ax, ay), (bx, by) = M.area_points(a)
+            self.push_undo()
+            a.update(shape="ring", x=round((ax + bx) / 2), y=round((ay + by) / 2), size=M.RING_MAX_FT)
+            self.changed()
+            return
+        if a.get("name") in M.WALL_SPELLS and a.get("shape") == "ring":
+            self.push_undo()
+            r = a["size"] / M.SQUARE_FT / 2
+            a.update(shape="line", x=a["x"] - r, size=a.get("full", 60) if a.get("full", 60) > 20 else 60)
+            a["full"] = a["size"]
+            self.changed()
+            return
+        self._set_area(a, "shape", shape)
+
     def _set_area(self, a, key, value):
         if a.get(key) == value:
             return
         self.push_undo()
         a[key] = value
+        if key in ("through", "width"):
+            a[key + "_set"] = True
+        if key == "size":
+            a["full"] = value                       # (the length it's meant to be, walls or not)
+        M.wall_clipped(self.map(), a)             # (a wall of fire stops at a wall in its way)
         caster = next((p for p in self.map()["pieces"] if p["id"] == a.get("from")), None)
         if caster is not None and key in ("angle", "shape") and a.get("from_at") == [caster["x"], caster["y"], caster.get("floor")]:
             # (still where it was cast from: it starts from the caster's edge that way)

@@ -10,7 +10,7 @@ output can never drift apart between them. What's platform-specific
 resolution, native file pickers, content:// URI handling -- which is
 exactly the split already in place, not something to unify further.
 
-Where characters live: both apps save to a "MIMIC Characters" folder in
+Where characters live: both apps save to a "MIMIC/Characters" folder in
 the shared Documents folder by default (core.save_load.get_save_dir), or
 a folder picked in Settings. On Android that's shared storage
 (/storage/emulated/0/Documents/...), which the Files app can browse and
@@ -46,8 +46,8 @@ from dnd_app.core.save_load import (
     delete_character, validate_character, migrate_character,
     export_character_text, list_character_folders, set_character_folder, character_json,
     rename_character_folder, delete_character_folder,
-    SAVES_SUBDIR, get_save_dir, set_default_save_dir, is_writable_dir,
-    character_folder_name, character_export_dir, copy_saved_characters, migrate_saves_once,
+    SAVES_SUBDIR, OLD_SAVES_SUBDIR, get_save_dir, set_default_save_dir, is_writable_dir,
+    character_folder_name, character_export_dir, copy_saved_characters, migrate_saves_once, update_folders,
     name_in_use, unique_character_name, NAME_IN_USE_MESSAGE,
     write_backup, discard_backup, pending_backup,
 )
@@ -55,6 +55,7 @@ from dnd_app.core.app_settings import set_custom_save_dir, get_custom_save_dir
 from dnd_app.core.pdf_sheet import export_official_pdf, TEMPLATE_PATH
 
 _SUBDIR = SAVES_SUBDIR
+_OLD_SUBDIR = OLD_SAVES_SUBDIR
 
 
 def _on_android() -> bool:
@@ -67,7 +68,7 @@ def _android_storage_root() -> str:
 
 
 def _private_documents_dir() -> str:
-    """Qt's Documents location + MIMIC Characters: on Android the app's
+    """Qt's Documents location + MIMIC/Characters: on Android the app's
     own private folder (Android/data/...), where saves used to live."""
     base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
     if not base:
@@ -76,7 +77,7 @@ def _private_documents_dir() -> str:
 
 
 def _platform_default_save_dir() -> str:
-    """Android: the shared Documents/MIMIC Characters folder, which the
+    """Android: the shared Documents/MIMIC/Characters folder, which the
     Files app (and the desktop, over USB) can reach -- the private one
     can't be browsed on Android 11+. Falls back to the private folder
     when shared storage can't be written (older Android versions without
@@ -189,6 +190,10 @@ class SaveLoadBridge(QObject):
         # Saves used to live in the app's private folder -- copied into the
         # shared one once (originals left where they were).
         migrate_saves_once(_private_documents_dir(), "migrated_android_private_saves")
+        # (before 8.0: Documents/MIMIC Characters; now Documents/MIMIC/Characters,
+        # moved across whenever the old folder is found)
+        update_folders([os.path.join(_android_storage_root(), "Documents", _OLD_SUBDIR),
+                        os.path.join(os.path.dirname(os.path.dirname(_private_documents_dir())), _OLD_SUBDIR)])
 
     def _serialize(self) -> str:
         # A full snapshot rather than a per-field "dirty" flag threaded
