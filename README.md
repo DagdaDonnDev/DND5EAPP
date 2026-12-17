@@ -216,6 +216,8 @@ To bring in a paper character, use **Import PDF Sheet** on the start screen with
 
 **Run a game** on the start screen opens the DM screen of the campaign you ran last (or asks which); **DM screen** before a campaign folder's name opens that one. The party is the characters in the folder: players send theirs as exported `.json` files, and **Import → Character…** (Ctrl+I) puts them there. A newer file of one already there (a level-up) replaces it, keeping its damage and conditions. What you track is kept in the DM screen's own file, one per campaign in `Documents/MIMIC/Maps`, never in the players' characters.
 
+The pages: **Map** first, then Party, Notes and Tools; the books along the right.
+
 | Tab | What's there |
 |---|---|
 | Party | Players, Enemies and Allies as tabs. A player's card has hit points, AC, spell save DC, passive Perception, Insight and Investigation, conditions and timers. A monster's card is sized by its chess piece (a king's whole stat block, a pawn's line), monsters of one kind share a card, and **Open** shows any stat block in full. Beside it: the initiative and the encounter's difficulty |
@@ -235,6 +237,7 @@ To bring in a paper character, use **Import PDF Sheet** on the start screen with
 - **Dress:** ground looks and hazards (F), shapes (K), trees and scenery (G), and lights or darkness (L) whose rings stop at walls, each with an on/off switch.
 - **Play:** drag the party (checkers) and monsters (chess pieces) on from the turn order. Ctrl+click or drag a box to select several; Ctrl+C, Ctrl+V, Ctrl+D. Select a piece for its hit points, conditions and size; pieces go up and down stairs.
 - **Spell areas** (A): click where it starts and drag to aim, in 5-degree steps. **Saves and damage** lists every creature caught: roll its save or type the player's, against your DC, and deal the damage, halved on a save, with resistances and immunities counted.
+- **Moving:** pick a creature, point at a square to see its way there (round walls, closed doors, scenery and foes) and how far that is, and click: it slides there. Its card counts the feet moved this turn beside its speed (nothing stops a Dash). Dragging moves a piece freely.
 - **Click a creature** for a card beside it: hit points, bloodied or down, conditions, concentration, timers, what it's spent. On stairs, the card has a button up or down them (or Page Up / Page Down).
 - **Wall of Fire** drags from point to point, up to 60 ft, a foot thick and one square deep. It follows the grid lines (unless you turn **Follow the grid** off) and stops at the first wall in its way (unless **Through walls** is on). Its hot side's 10 ft is shaded, and a creature ending its turn there or inside it gets a 5d8 fire reminder in the initiative. It can be a ring up to 20 ft across instead, hot inside or out.
 - **Hints:** marks (M) paint squares for you or the players too; twinkles (N) put a glint on the players' map.

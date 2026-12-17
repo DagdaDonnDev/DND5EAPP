@@ -26,6 +26,8 @@ it. It's a game master's tool: the character sheet works as it did.
   already there (a level-up) replaces it, keeping its damage and
   conditions. What the DM tracks is kept in a file of its own, one per
   campaign in `Documents/MIMIC/Maps`, never in the players' characters.
+- **The pages:** Map first and biggest, then Party, Notes and Tools; the
+  books along the right under BOOKS. The DM screen opens on the map.
 - **Party tab:** Players, Enemies and Allies as tabs that scroll.
   - **A player's card:** hit points (damage, healing and temporary hit
     points), AC, spell save DC, passive Perception, Insight and
@@ -86,6 +88,13 @@ it. It's a game master's tool: the character sheet works as it did.
     or out. Nobody sees through it, and it gives light (bright 10 ft, dim
     10 ft more; **Gives light** turns it off). Click anywhere along it to
     pick it.
+  - **Moving:** pick a creature and point at a square: its way there
+    shows, round walls, closed doors, cliffs, scenery and shapes, and the
+    other side's creatures (its own side it passes through), and how far
+    it is (diagonals 5 ft; difficult ground, water, mud and ice 10). Click and it slides
+    there. Its card counts how far it's moved this turn beside its speed;
+    nothing stops it going further (a Dash, Haste). Dragging still moves
+    a piece anywhere without counting.
   - **A creature's card:** click one on the map and a card beside it
     shows its hit points (bloodied or down), its conditions, what it's
     concentrating on, the timers on it, what it's spent and the light it

@@ -280,14 +280,61 @@ class DmScreen(QWidget):
             _icons.set_tab_icon(self._pages, holder, cfg["icon"])
             self._browse_tabs[self._pages.indexOf(holder)] = (kind, holder)
         self._pages.currentChanged.connect(self._page_changed)
+        self._build_page_bar(root)
 
         for keys, fn in (("Ctrl+Right", self._next), ("Ctrl+Left", self._prev),
                          ("Ctrl+M", self._add_monster), ("Ctrl+I", self._import), ("Ctrl+K", self.search)):
             sc = QShortcut(QKeySequence(keys), self); sc.activated.connect(fn)
-        self._show_page(0)
+        # the party first: the map drops pieces whose character isn't in it
         self.reload_party()
+        self._show_page(1)                         # (the map first: it's what the table looks at)
 
     # ── the pages ─────────────────────────────────────────────────────────
+    def _build_page_bar(self, root):
+        """The pages' tabs: the game's on the left, Map first and biggest, then
+        Party, Notes and Tools; the books along the right end, smaller, under
+        BOOKS. (The tab widget's own bar is hidden; the pages keep their order.)"""
+        from PySide6.QtWidgets import QButtonGroup
+        self._pages.tabBar().hide()
+        bar = QFrame(); bar.setObjectName("dmPageBar")
+        bar.setStyleSheet(f"QFrame#dmPageBar{{background:{BG};border-bottom:1px solid {BORDER};}}"
+                          f"QLabel{{border:none;background:transparent;}}")
+        bl = QHBoxLayout(bar); bl.setContentsMargins(0, 0, 8, 0); bl.setSpacing(0)
+        group = QButtonGroup(bar); group.setExclusive(True)
+        self._page_btns = {}
+
+        def tab(i, big=False, book=False):
+            w = self._pages.widget(i)
+            b = QPushButton("  " + self._pages.tabText(i)); b.setCheckable(True); b.setCursor(Qt.PointingHandCursor)
+            b.setObjectName(f"dmPage_{self._pages.tabText(i)}")
+            b.setAccessibleName(self._pages.tabText(i) + (" (a book)" if book else ""))
+            size = FS_LABEL if big else (FS_SMALL if book else FS_BODY)
+            pad = "0 24px" if big else ("0 11px" if book else "0 18px")
+            b.setStyleSheet(
+                f"QPushButton{{background:transparent;border:none;border-top:2px solid transparent;"
+                f"{'border-left' if book else 'border-right'}:1px solid {BORDER};border-radius:0;"
+                f"color:{TEXT3 if book else TEXT2};font-size:{size}px;font-weight:{800 if big else 700};"
+                f"padding:{pad};min-height:42px;max-height:42px;}}"
+                f"QPushButton:hover{{color:{TEXT};background:{SURF};}}"
+                f"QPushButton:checked{{color:{GOLD2};background:{SURF};border-top:2px solid {GOLD};}}")
+            icon = {"Party": "combat", "Map": "map", "Notes": "notes", "Tools": "toolkit"}.get(self._pages.tabText(i))
+            if icon is None:
+                from dnd_app.ui_desktop.dm_browse import CONFIG
+                icon = CONFIG[self._browse_tabs[i][0]]["icon"]
+            _icons.set_button_icon(b, icon, 18 if big else (14 if book else 16))
+            b.clicked.connect(lambda _c=False, i=i: self._show_page(i))
+            group.addButton(b); self._page_btns[i] = b
+            return b
+        for i, big in ((1, True), (0, False), (2, False), (3, False)):     # Map, Party, Notes, Tools
+            bl.addWidget(tab(i, big))
+        bl.addStretch(1)
+        cap = _h("BOOKS", TEXT3, FS_TINY, True, wrap=False); cap.setContentsMargins(0, 0, 10, 0)
+        bl.addWidget(cap)
+        for i in sorted(self._browse_tabs):
+            bl.addWidget(tab(i, book=True))
+        root.insertWidget(root.indexOf(self._pages), bar)
+        self._pages.currentChanged.connect(lambda i: self._page_btns.get(i) and self._page_btns[i].setChecked(True))
+
     def _show_page(self, i):
         self._pages.setCurrentIndex(i)
         self._page_changed(i)

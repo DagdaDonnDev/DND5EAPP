@@ -109,6 +109,7 @@ def start_of_turn(state, entry, rng=random) -> list:
     down, what's due said. [notice text]; kept in state['init']['notices']."""
     out = []
     who = ident(entry)
+    state.setdefault("moved", {}).pop(who, None)        # (its movement starts afresh)
     if entry.get("creature"):
         for action, low in recharges(entry["creature"]):
             if action in entry.get("spent", []):

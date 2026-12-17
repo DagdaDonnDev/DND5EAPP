@@ -472,6 +472,7 @@ def remove_entry(state: dict, entry_id: str) -> None:
 def end_combat(state: dict, keep_monsters: bool = False) -> None:
     init = state["init"]
     init["round"], init["turn"] = 0, 0
+    state.pop("moved", None)                    # (how far each walked this turn)
     if not keep_monsters:
         init["order"] = [e for e in init["order"] if e.get("kind") == "pc"]
     for e in init["order"]:

@@ -1013,6 +1013,95 @@ def area_cells(m, a) -> set:
 
 # ── pieces ──────────────────────────────────────────────────────────────────
 
+SLOW_GROUND = {"difficult", "water", "deep", "mud", "ice"}      # (each square costs 10 ft)
+
+
+def _side(m, p, sides):
+    """"party" (a character, or a creature on their side) or "foes"."""
+    if p.get("pc"):
+        return "party"
+    return "party" if sides.get(p.get("entry")) == "ally" else "foes"
+
+
+def walk_path(m, pc, dest, most=40, sides=None):
+    """The shortest way for a piece to walk to dest (its top-left square
+    there), round walls, closed doors, windows and cliffs, the scenery and
+    shapes standing in the way, and the other side's creatures: ([(x, y),
+    ...] from where it stands, feet), or None if it can't get there. A
+    diagonal step is 5 ft; a square of difficult ground, water, mud or ice
+    10. It passes its own side (and a creature two sizes from its own) but
+    doesn't end on anyone. most: how many squares out to look. sides: {entry
+    id: its kind ("monster" | "ally")} from the turn order."""
+    import heapq
+    fid = pc.get("floor", "f0")
+    cells = m["cells"].get(fid, {})
+    n = SIZE_SQUARES.get(pc.get("size", "Medium"), 1)
+    start, dest = (pc["x"], pc["y"]), (int(dest[0]), int(dest[1]))
+    if dest == start:
+        return None
+
+    def fits(x, y):
+        return all(f"{x + i},{y + j}" in cells for i in range(n) for j in range(n))
+    if not fits(*dest):
+        return None
+    others = {c for p in m["pieces"] if p is not pc and p.get("floor") == fid for c in piece_cells(p)}
+    if any((dest[0] + i, dest[1] + j) in others for i in range(n) for j in range(n)):
+        return None
+    sides = sides or {}
+    mine = _side(m, pc, sides)
+    size = SIZES.index(pc.get("size", "Medium")) if pc.get("size", "Medium") in SIZES else 2
+    # (a foe's space: in the way unless one of them is two sizes or more bigger)
+    foes = {c for p in m["pieces"] if p is not pc and p.get("floor") == fid and _side(m, p, sides) != mine
+            and abs((SIZES.index(p.get("size", "Medium")) if p.get("size", "Medium") in SIZES else 2) - size) < 2
+            for c in piece_cells(p)}
+    # (scenery and shapes stand in the way where they meet the ground: a tree at its trunk)
+    stuff = [prop_outline(pr) for pr in m.get("props", []) if pr.get("floor") == fid and pr.get("h", 5) >= 1]
+    blocked = set(foes)
+    for poly in stuff:
+        xs = [q[0] for q in poly]; ys = [q[1] for q in poly]
+        for x in range(math.floor(min(xs)), math.ceil(max(xs)) + 1):
+            for y in range(math.floor(min(ys)), math.ceil(max(ys)) + 1):
+                if _in_poly(x + .5, y + .5, poly):
+                    blocked.add((x, y))
+    if any((dest[0] + i, dest[1] + j) in blocked for i in range(n) for j in range(n)):
+        return None
+    segs = blocking_segments(m, fid) + line_segments(m, fid, ("cliff",))
+    h = n / 2
+
+    def clear(a, b):
+        return clear_line(a[0] + h, a[1] + h, b[0] + h, b[1] + h, segs)
+    cost = {start: 0}
+    prev = {}
+    todo = [(0, start)]
+    while todo:
+        c, at = heapq.heappop(todo)
+        if at == dest:
+            break
+        if c > cost.get(at, 1e9) or max(abs(at[0] - start[0]), abs(at[1] - start[1])) > most:
+            continue
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                nxt = (at[0] + dx, at[1] + dy)
+                if nxt == at or not fits(*nxt) or not clear(at, nxt):
+                    continue
+                if any((nxt[0] + i, nxt[1] + j) in blocked for i in range(n) for j in range(n)):
+                    continue
+                if dx and dy and not (clear(at, (nxt[0], at[1])) and clear(at, (at[0], nxt[1]))):
+                    continue                    # (no squeezing past a corner)
+                slow = any(cells.get(f"{nxt[0] + i},{nxt[1] + j}") in SLOW_GROUND for i in range(n) for j in range(n))
+                nc = c + (10 if slow else 5) + (0.01 if dx and dy else 0)      # (straight first, at equal cost)
+                if nc < cost.get(nxt, 1e9):
+                    cost[nxt] = nc; prev[nxt] = at
+                    heapq.heappush(todo, (nc, nxt))
+    if dest not in prev:
+        return None
+    path = [dest]
+    while path[-1] != start:
+        path.append(prev[path[-1]])
+    path.reverse()
+    return path, int(round(cost[dest]))
+
+
 def piece_cells(p) -> set:
     n = SIZE_SQUARES.get(p.get("size", "Medium"), 1)
     return {(p["x"] + i, p["y"] + j) for i in range(n) for j in range(n)}

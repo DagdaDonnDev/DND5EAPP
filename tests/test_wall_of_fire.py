@@ -100,3 +100,35 @@ def test_old_maps_get_a_foot_thick_wall_that_stops_at_walls():
     M.tidy(m)
     a = m["areas"][0]
     assert a["width"] == 1 and a["through"] is False and a["size"] == 30
+
+
+def test_walking_goes_round_walls_and_counts_feet():
+    m = room_map()
+    m["edges"]["f0"]["6,4,v"] = "wall"                  # a wall in the room's middle, x 6, y 4 to 5
+    pc = {"id": "p", "pc": "a", "floor": "f0", "x": 4, "y": 4, "size": "Medium"}
+    m["pieces"] = [pc]
+    path, ft = M.walk_path(m, pc, (8, 4))
+    assert path[0] == (4, 4) and path[-1] == (8, 4)
+    assert ft == 20                                     # round the wall's end, diagonals 5 ft
+    m["cells"]["f0"]["5,3"] = m["cells"]["f0"]["5,5"] = "difficult"
+    assert M.walk_path(m, pc, (8, 4))[1] >= 20
+    assert M.walk_path(m, pc, (15, 4)) is None          # outside the room: walls all round
+    m["pieces"].append({"id": "q", "entry": "g", "floor": "f0", "x": 8, "y": 4, "size": "Small"})
+    assert M.walk_path(m, pc, (8, 4)) is None           # someone's there
+
+
+def test_walking_goes_round_scenery_and_foes_not_friends():
+    m = room_map()
+    pc = {"id": "p", "pc": "a", "floor": "f0", "x": 3, "y": 4, "size": "Medium"}
+    m["pieces"] = [pc]
+    assert M.walk_path(m, pc, (7, 4))[1] == 20                     # straight along
+    m["props"] = [{"id": "c", "floor": "f0", "name": "Crate", "kind": "box", "x": 5.5, "y": 4.5,
+                   "w": 5, "d": 5, "h": 4, "angle": 0}]
+    path, ft = M.walk_path(m, pc, (7, 4))
+    assert (5, 4) not in path and ft == 20                       # round the crate (a diagonal costs the same)
+    m["props"] = []
+    m["pieces"].append({"id": "g", "entry": "gob", "floor": "f0", "x": 5, "y": 4, "size": "Small"})
+    sides = {"gob": "monster"}
+    assert (5, 4) not in M.walk_path(m, pc, (7, 4), sides=sides)[0]    # round the goblin
+    sides = {"gob": "ally"}
+    assert (5, 4) in M.walk_path(m, pc, (7, 4), sides=sides)[0]        # through a friend

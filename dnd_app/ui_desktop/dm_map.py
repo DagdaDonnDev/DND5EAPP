@@ -1361,7 +1361,41 @@ class MapCanvas(QWidget):
         p.setPen(QPen(QColor(SELECT), 1)); p.setBrush(QColor(0, 0, 0, 215)); p.drawRoundedRect(r, 8, 8)
         p.setPen(QColor("#ffffff")); p.drawText(r.adjusted(12, 2, -12, -2), Qt.AlignCenter | Qt.TextWordWrap, txt)
 
+    def _paint_walk(self, p):
+        """The way the creature picked would walk to the square under the
+        pointer, and how far that is."""
+        if self.tool != "select" or self._drag is not None or self.page.walking:
+            return
+        w = self.page.walk_preview(*self._hover)
+        if not w:
+            return
+        pc, path, ft = w
+        n = M.SIZE_SQUARES.get(pc.get("size", "Medium"), 1) / 2
+        s = self.scale
+        pen = QPen(QColor(GOLD), max(2.0, s * 0.07), Qt.DashLine); pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen); p.setBrush(Qt.NoBrush)
+        pts = [self.to_s(x + n, y + n) for x, y in path]
+        for a, b in zip(pts, pts[1:]):
+            p.drawLine(a, b)
+        p.setPen(Qt.NoPen); p.setBrush(QColor(GOLD))
+        for q in pts[1:-1]:
+            p.drawEllipse(q, max(2.0, s * 0.06), max(2.0, s * 0.06))
+        end = pts[-1]
+        p.setPen(QPen(QColor(GOLD), 2)); p.setBrush(QColor(242, 203, 94, 60))
+        p.drawEllipse(end, n * s * 0.85, n * s * 0.85)
+        f = QFont(); f.setPixelSize(max(11, min(14, int(s * 0.32)))); f.setBold(True); p.setFont(f)
+        fm = QFontMetricsF(f)
+        txt = f"{ft} ft"
+        tw, th = fm.horizontalAdvance(txt) + 16, fm.height() + 6
+        box = QRectF(end.x() + n * s + 4, end.y() - th / 2, tw, th)
+        p.save(); self.board.upright(p, self, end)
+        p.setPen(Qt.NoPen); p.setBrush(QColor(SURF)); p.drawRoundedRect(box, th / 2, th / 2)
+        p.setPen(QPen(QColor(GOLD), 1.5)); p.setBrush(Qt.NoBrush); p.drawRoundedRect(box, th / 2, th / 2)
+        p.setPen(QColor(GOLD2)); p.drawText(box, Qt.AlignCenter, txt)
+        p.restore()
+
     def _paint_tool(self, p, m):
+        self._paint_walk(p)
         s = self.scale
         hx, hy = self._hover
         d = self._drag
@@ -1629,6 +1663,8 @@ class MapCanvas(QWidget):
         t = self.tool
         if t == "select":
             hit = self.hit(ux, uy)
+            if hit and hit[0] == "area" and not ctrl and page.walk_preview(ux, uy):
+                hit = None          # (a creature picked walks into a spell's area: picking the area is for its dot or line)
             if hit:
                 if ctrl:
                     page.toggle_select(hit)
@@ -1637,9 +1673,10 @@ class MapCanvas(QWidget):
                     page.set_selection({hit})
                 self._start_move(ux, uy)
             else:
-                if not ctrl:
+                walk = None if ctrl else page.walk_preview(ux, uy)
+                if not ctrl and walk is None:
                     page.set_selection(set())
-                self._drag = {"kind": "band", "start": (ux, uy), "ctrl": ctrl}
+                self._drag = {"kind": "band", "start": (ux, uy), "ctrl": ctrl, "walk": walk}
         elif t == "ground" and page.brush():
             page.push_undo()
             self._drag = {"kind": "brush", "done": set()}
@@ -1737,6 +1774,10 @@ class MapCanvas(QWidget):
         self._hover = (ux, uy)
         if e.buttons() == Qt.NoButton:
             self._piece_tip(ux, uy, e.globalPosition().toPoint())
+            sq = (math.floor(ux), math.floor(uy))
+            if self.tool == "select" and sq != getattr(self, "_walk_sq", None):
+                self._walk_sq = sq
+                self.update()
         if self._pan is not None:
             start, ox, oy, moved, btn = self._pan
             dpos = pos - start
@@ -1840,6 +1881,8 @@ class MapCanvas(QWidget):
             x1, y1 = max(d["start"][0], ux), max(d["start"][1], uy)
             if (x1 - x0) * self.scale > 4 or (y1 - y0) * self.scale > 4:
                 page.select_box(x0, y0, x1, y1, add=d["ctrl"])
+            elif d.get("walk"):
+                page.walk(*d["walk"])               # (a click: it walks there)
         elif k == "rect":
             rect = self._cell_rect(d["start"], (ux, uy))
             if self.tool == "room":
@@ -2293,15 +2336,17 @@ class MapPage(QWidget):
 
     def push_undo(self):
         st = self.screen.state
-        self._undo.append(json.dumps({"maps": st["maps"], "order": st["init"]["order"]}))
+        self._undo.append(json.dumps({"maps": st["maps"], "order": st["init"]["order"], "moved": st.get("moved", {})}))
         del self._undo[:-100]
         self._redo.clear()
 
     def _restore(self, snap_text, other_stack):
         st = self.screen.state
-        other_stack.append(json.dumps({"maps": st["maps"], "order": st["init"]["order"]}))
+        other_stack.append(json.dumps({"maps": st["maps"], "order": st["init"]["order"], "moved": st.get("moved", {})}))
         snap = json.loads(snap_text)
         st["maps"] = snap["maps"]
+        if "moved" in snap:
+            st["moved"] = snap["moved"]             # (a walk undone gives its feet back)
         # the creatures put in or taken out come back or go; hit points and
         # conditions are left as they are now
         now = {e["id"]: e for e in st["init"]["order"]}
@@ -2356,9 +2401,10 @@ class MapPage(QWidget):
         left the campaign, leave the map."""
         ids = {e["id"] for e in self.screen.state["init"]["order"]}
         keys = {k for k, *_ in self.screen._party}
+        loaded = bool(keys) or not self.screen.state.get("party")     # (the party not read yet: keep theirs)
         for m in self.screen.state["maps"]:
             m["pieces"] = [p for p in m["pieces"]
-                           if (p.get("entry") in ids) or (p.get("pc") and p["pc"] in keys)]
+                           if (p.get("entry") in ids) or (p.get("pc") and (p["pc"] in keys or not loaded))]
         self.sel = {s for s in self.sel if s[0] != "piece" or self.find(*s) is not None}
 
     # ── the top, laid out as Word's: save, undo, redo, the map's name, a search
@@ -4231,6 +4277,74 @@ class MapPage(QWidget):
             self._fid = fid
             self.sel, self._region = {("piece", i) for i in ids}, None
 
+    walking = False
+
+    def speed_of(self, pc):
+        """A creature's walking speed in feet (its character's, or its stat block's)."""
+        if pc.get("pc"):
+            st = self.screen._stats(pc["pc"]) or {}
+            return int((st.get("speed") or {}).get("walk", 30) or 30)
+        e = self.entry(pc.get("entry")) or {}
+        from dnd_app.data.bestiary import get_creature
+        c = get_creature(e.get("creature", "")) or {}
+        return int((c.get("speed") or {}).get("walk", 30) or 30)
+
+    def moved(self, pc):
+        """How far it's walked this turn (counted from the start of its turn)."""
+        return self.screen.state.get("moved", {}).get(pc.get("pc") or pc.get("entry") or "", 0)
+
+    def walk_preview(self, ux, uy):
+        """(the piece, its path, feet) for walking the one creature picked to
+        the square at a point, or None (nothing picked, the square taken or
+        out of reach, or it's where it stands)."""
+        ids = [i for k, i in self.sel if k == "piece"]
+        if len(ids) != 1 or self.in_3d():
+            return None
+        pc = self.find("piece", ids[0])
+        if pc is None or pc.get("floor") != self.fid() or M.piece_at(self.map(), self.fid(), ux, uy):
+            return None
+        n = M.SIZE_SQUARES.get(pc.get("size", "Medium"), 1)
+        dest = (math.floor(ux - (n - 1) / 2), math.floor(uy - (n - 1) / 2))
+        key = (pc["id"], pc["x"], pc["y"], dest, len(self._undo))
+        if getattr(self, "_walk_cache", (None,))[0] != key:
+            sides = {e["id"]: e.get("kind") for e in self.screen.state["init"]["order"]}
+            self._walk_cache = (key, M.walk_path(self.map(), pc, dest, sides=sides))
+        got = self._walk_cache[1]
+        return (pc, got[0], got[1]) if got else None
+
+    def walk(self, pc, path, ft):
+        """It walks there, square by square, as a rook slides; the feet are
+        added to what it's moved this turn."""
+        from PySide6.QtCore import QVariantAnimation
+        if self.walking or len(path) < 2:
+            return
+        self.push_undo()
+        self.walking = True
+        orig = {pc["id"]: (pc["x"], pc["y"])}
+        anim = QVariantAnimation(self)
+        anim.setStartValue(0.0); anim.setEndValue(float(len(path) - 1))
+        anim.setDuration(min(1400, 110 * (len(path) - 1)))
+
+        def step(v):
+            i = min(int(v), len(path) - 2); t = v - i
+            (ax, ay), (bx, by) = path[i], path[i + 1]
+            pc["x"], pc["y"] = ax + (bx - ax) * t, ay + (by - ay) * t
+            self.canvas.update()
+
+        def done():
+            pc["x"], pc["y"] = path[-1]
+            self.walking = False
+            who = pc.get("pc") or pc.get("entry") or ""
+            moved = self.screen.state.setdefault("moved", {})
+            moved[who] = moved.get(who, 0) + ft
+            self.sel = {("piece", pc["id"])}
+            self.climb_after_move(orig)
+            self.changed(everything=True)
+        anim.valueChanged.connect(step)
+        anim.finished.connect(done)
+        self._walk_anim = anim
+        anim.start()
+
     def stairs_way(self):
         """(the one piece picked, "up" | "down", the floor it leads to) when it stands on stairs, else None."""
         ids = [i for k, i in self.sel if k == "piece"]
@@ -4270,6 +4384,9 @@ class MapPage(QWidget):
             out.append(("Spent: " + ", ".join(C.short_name(a) for a in spent) + " (recharges)", AMBER))
         if pc.get("light"):
             out.append((f"Carries: {pc['light']}", GOLD2))
+        speed, moved = self.speed_of(pc), self.moved(pc)
+        out.append((f"Speed {speed} ft" + (f" · moved {moved} ft this turn" if moved else "")
+                    + (" (more than its speed: a Dash?)" if moved > speed else ""), AMBER if moved > speed else TEXT2))
         return name, out
 
     def place_stairs_hud(self):
